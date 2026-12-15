@@ -1,0 +1,7 @@
+# Split years the synthetic test data is built around (tests/synthetic.py and the
+# dates in the tests). Kept apart from the project's config.toml, so changing the
+# project's years never changes what the tests check.
+[splits]
+train = 2023
+val = 2024
+test = 2025

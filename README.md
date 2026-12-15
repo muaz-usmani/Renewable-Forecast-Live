@@ -1,0 +1,459 @@
+# Renewable Forecast Live: Plan
+
+A live, day-ahead forecasting system for German solar and wind generation. It runs every day without
+supervision, scores itself, and swaps models only when a new one has earned it. It builds on the
+methods and code of Renewable-Forecast-Benchmark (`rfb`), but uses public data only.
+
+This file is the plan. Nothing is built yet.
+
+---
+
+## 1. Goal
+
+Each day at 09:00 (Europe/Berlin), forecast the next day's solar and wind generation for each of
+Germany's four transmission-grid areas: 15-minute steps, 9 quantiles (0.1 to 0.9). Store each forecast
+the moment it is made. Score it once the actual generation is published. Show everything on a public
+dashboard.
+
+The project has three parts:
+
+1. **Backtest:** a fair, leak-free evaluation on 2024–2026. It uses the same protocol as `rfb`, but
+   with weather forecasts as they were actually issued (see 3.3). That fixes the benchmark's main
+   limitation, scores that were too optimistic.
+2. **Live system:** a daily pipeline, a model registry, the current best model plus challengers running
+   in shadow, monitoring, and retraining.
+3. **Serving and cost:** an inference API, measured latency and cost, and a cost-versus-accuracy
+   comparison.
+
+### What it shows for ML engineering roles
+
+| Part | Skill |
+|---|---|
+| Reusing the `rfb` pipeline on new data | Code built for reuse, not a one-off |
+| Data ingestion with checks and fallbacks | Data contracts, handling failures gracefully |
+| Daily scheduled pipeline | Orchestration, reliable unattended runs |
+| Stored forecasts with timestamps, scored later | Honest evaluation that can be checked; no hindsight |
+| Model registry, shadow models, promotion rule | Safe model updates, champion/challenger testing |
+| Dashboard and alerts | Monitoring models after deployment |
+| Monthly retraining with a gate | The full model lifecycle |
+| FastAPI service, Docker, benchmarks | Serving, measured speed and cost |
+| CI on every push | Engineering basics |
+
+---
+
+## 2. Relationship to Renewable-Forecast-Benchmark
+
+- **Code is reused, data is not.** Nothing from `Renewable-Forecast-Benchmark/data/` is copied, read
+  or referenced. That data is private. This project uses public data only (section 3).
+- **No private details.** No site names, site aliases, capacities, internal server names or results
+  from the private benchmark appear in this repository. The benchmark is described only as "an
+  earlier private benchmark of the same models".
+- **Reuse comes first.** Training, fine-tuning, saving and loading models, the zero-shot adapters,
+  evaluation and reporting are taken from `rfb`. New code is written only where the data source or the
+  live operation needs it (section 4).
+
+---
+
+## 3. Data
+
+### 3.1 Target: realised generation from SMARD
+
+SMARD is the Federal Network Agency's electricity market data platform. Its open JSON API needs no key.
+
+| Item | Value |
+|---|---|
+| Endpoint, index | `https://www.smard.de/app/chart_data/{filter}/{region}/index_quarterhour.json` (start of each weekly file) |
+| Endpoint, data | `https://www.smard.de/app/chart_data/{filter}/{region}/{filter}_{region}_quarterhour_{timestamp}.json` |
+| Filters | 4068 solar; 4067 onshore wind; 1225 offshore wind |
+| Regions | `50Hertz`, `Amprion`, `TenneT`, `TransnetBW` (also `DE` for the whole country) |
+| Resolution | 15 min; timestamps in ms since epoch (UTC) |
+| Unit | MWh per quarter hour; × 4 gives average MW |
+| Freshness | Checked 2026-12-15: that day's values were already published up to 10:30 UTC |
+| Offshore | Only `50Hertz` and `TenneT` (Amprion returns 404) |
+
+**The series ("sites" in `rfb` terms):**
+
+- Solar: 4 series, one per grid area
+- Wind: 4 onshore series. The 2 offshore series come later (phase 6), as extra sites in the wind model.
+
+Total: 8 series at first, then 10. Like `rfb`, each technology gets one model trained on all its
+series (protocol 1.2).
+
+**Revisions:** SMARD values can be corrected after first publication. Each fetch stores its download
+time. Live scoring is done at a fixed delay (D+2), and the scores are recomputed later on the revised
+values. Both are kept, and their difference is reported.
+
+### 3.2 Normalising by installed capacity
+
+`rfb` divides power by a constant installed capacity (protocol 2.1). Here capacity grows quickly,
+especially for solar, so a constant would distort the target over the years.
+
+- **Plan:** a capacity series for each grid area and technology, monthly, with linear interpolation
+  between months. The target is generation divided by the capacity at that time.
+- **Source (decide in phase 1):** SMARD's installed capacity data, or the Marktstammdatenregister
+  (Germany's official register of generating units), summed by area and month.
+- **Fallback, if neither works per area:** divide by a rolling 365-day maximum of generation. Only
+  past data is used for this, so it can be computed the same way live.
+- Metrics stay in % of capacity, as in `rfb`, so the results can be compared across areas.
+
+### 3.3 Weather: forecasts as issued, from Open-Meteo
+
+`rfb`'s weather inputs were short-range forecasts, so its scores were optimistic. Here the backtest
+uses the forecasts that were actually available at 09:00.
+
+| Item | Value |
+|---|---|
+| Backtest | Open-Meteo **Previous Runs API** (`previous-runs-api.open-meteo.com`): variables with the suffix `_previous_day1`, `_previous_day2`, ... are values from earlier model runs |
+| Coverage | Checked 2026-12-15: filled from 2024; empty for 2022 and 2023 |
+| Live | Open-Meteo **Forecast API**, same model (`best_match` or a fixed model, decided in phase 1) |
+| Resolution | Hourly, interpolated linearly to 15 min (as in `rfb`, `zeroshot/batch.fill_gaps`) |
+| Terms | Free for non-commercial use, with limits on daily calls; attribution required. Check current terms in phase 0. |
+
+**Leakage rule:** for each target time in the delivery day, use the latest forecast run that was
+published before 09:00 on day N. Run times plus publication delay decide which `_previous_dayX`
+column that is. Phase 1 confirms exactly how Open-Meteo defines `_previous_dayX`. Until then,
+`_previous_day2` is used everywhere; it is safe but slightly worse. A test checks the rule.
+
+**Training/serving skew:** the backtest reads archived forecasts, live runs read the current forecast.
+Every live weather download is stored as received. After a few weeks, the archived and live values for
+the same days are compared to confirm they match.
+
+**From points to areas:** a grid area covers a large region, but the weather API returns points.
+
+- **v1:** a fixed grid of points in each area (about 10–20). Their mean, plus the spread between them
+  for radiation and wind speed.
+- **v2:** each point weighted by the installed capacity near it (from the Marktstammdatenregister).
+- **Sun position:** computed at each area's capacity-weighted centre with `rfb.solar`. In v1 the
+  geographic centre is used.
+
+**Variables:** about 10 per technology. Solar: shortwave, direct and diffuse radiation, cloud cover
+(low, mid, high), temperature, snow depth. Wind: wind speed and direction at 10 m, 80 m and 120 m,
+gusts, temperature, air pressure. The final list goes in `metadata.json`, in the same format `rfb`
+uses (`weather_columns` with `available_for`).
+
+### 3.4 Time
+
+SMARD timestamps are UTC. They are converted to Europe/Berlin and use `rfb`'s convention of 96 steps
+on every day. On the March changeover day the missing hour is interpolated; on the October changeover
+day the repeated hour is averaged. Both days are context only and never scored. `rfb.dataset` then
+works unchanged.
+
+### 3.5 Splits
+
+The same scheme as `rfb` (protocol 1.3), shifted to the years that have weather forecasts as issued:
+
+| Use | Period | Purpose |
+|---|---|---|
+| Train | 2024 | Fine-tuning and training in the validation run |
+| Validate | 2025 | All choices: settings, steps or rounds, and the first live model |
+| Refit | 2024–2025 | Retrain with the chosen settings; this model goes live |
+| Test | 2026 | Final backtest scores only; never used for any choice |
+| Live | From the go-live date (planned January 2027) | Scored daily as the forecasts are made |
+
+The 2026 test set is frozen once 31 December 2026 has been published. Until then, development reports
+use 2026-01-01 to 2026-11-30.
+
+Live scores, test scores and validation scores are reported side by side. If the live scores roughly
+match the test scores, the backtest was trustworthy.
+
+### 3.6 Storage
+
+```
+data/raw/         untouched API responses, one file per request, with download time (append only)
+data/standard/    cleaned 15-min tables per area and source
+data/benchmark/   series.parquet, forecasts.parquet, metadata.json  (same format as rfb)
+data/live/        issued forecasts (append only), live weather as received, scores
+```
+
+- `data/` is not committed. Training data versions go to ClearML datasets, as in `rfb.remote.upload_data`.
+- Issued live forecasts are also published (see 6.3), so anyone can check that they were made in advance.
+
+---
+
+## 4. Code reuse
+
+### 4.1 How the code is reused
+
+**Decision (recommended):** copy the generic `rfb` modules into this repository as its own package.
+Record the `rfb` commit they came from in `UPSTREAM.md`. Reasons:
+
+- This repository is meant to be public; `rfb` is private.
+- It can then be installed and run on its own, in CI and on free hosting.
+
+The alternative is to install `rfb` as a dependency (git URL). It avoids two copies, but only works
+if `rfb` becomes public, which needs a check of its history for private details.
+
+**Before copying:** confirm that the `rfb` code itself (not only the data) may be published in a
+personal repository.
+
+### 4.2 Module by module
+
+| `rfb` module | Use | Changes |
+|---|---|---|
+| `solar.py` | As is | None |
+| `dataset.py` | Mostly as is | Keep: constants, `Window`, `add_calendar`, `dst_changeover_dates`, `to_utc`, `build_forecasts`, `get_window`, `delivery_rows`, `load_benchmark`, `summarize`. Replace: `load_source`, `check_source`, `build_series`, with a builder that reads SMARD and Open-Meteo and writes the same three files. Change: split years from config, not `SPLIT_BY_YEAR`; normalising by capacity over time. |
+| `evaluate.py` | As is | None. Same prediction format, CRPS, nRMSE, scored points. |
+| `persistence.py` | As is | None |
+| `lgbm.py` | As is | Year labels from config |
+| `lstm.py` | Adapt (optional) | Its input features follow the earlier private projects; rebuild them from this project's columns. It can be left out of v1. |
+| `zeroshot/` (adapters, `batch.py`, `run.py`, `models.py`) | As is | None, as long as `metadata.json` keeps `rfb`'s format |
+| `finetune/` (`models.py`, `examples.py`, `run.py`) | As is | Year labels and the training description from config. `save` and `load_finetuned` are used by the registry (5.4). |
+| `remote/` (ClearML) | As is | Project name; dataset name. See 8 on which server to use. |
+| `report.py` | Adapt | Split titles and training labels from config; site aliases switched off (public areas). Live scores added as a third section. |
+| `tests/` | As is, plus new | The synthetic-data tests run in CI without any downloads. |
+
+**One refactor applies to all of them:** the years (2023/2024/2025) are written into `rfb`'s code and
+labels. They move to one config file (`config.toml`: split years, issue time, technologies, areas,
+weather variables).
+
+### 4.3 New code
+
+| Package | Contents |
+|---|---|
+| `ingest/smard.py` | Index and weekly downloads, retries, storing raw responses, MWh to MW, merging revisions |
+| `ingest/openmeteo.py` | Previous Runs (backtest) and Forecast (live) clients, the run-time leakage rule, combining points into areas |
+| `ingest/capacity.py` | Capacity series per area and month (3.2) |
+| `checks.py` | Schema and range checks on every input (pandera): missing values, units, freshness, duplicates |
+| `build.py` | Standard tables to `data/benchmark` in `rfb`'s format |
+| `live/forecast.py` | One daily run: cut-off at 09:00, build the forecast inputs, run all registered models, store |
+| `live/score.py` | Score the forecasts whose day has been published; rolling metrics |
+| `registry.py` | Models with version, data version, code commit, validation scores and status (live, shadow, retired) |
+| `monitor/` | Dashboard app and alert rules |
+| `serve/` | FastAPI service and Dockerfile |
+| `.github/workflows/` | CI, daily forecast, daily scoring, monthly retraining |
+
+---
+
+## 5. Phases
+
+Each phase ends with something that runs and is tested. Rough time assumes part-time work.
+
+### Phase 0: Setup (2–3 days)
+
+- Repository, `pyproject.toml`, `config.toml`, the copied `rfb` modules with `UPSTREAM.md`.
+- The year refactor (4.2); all copied tests pass.
+- CI (GitHub Actions): pytest on CPU with synthetic data, ruff, type checks with mypy or pyright.
+- Check the terms of SMARD, Open-Meteo and each model's licence (Chronos-2, TiRex-2, t0-gamma).
+
+**Done when:** CI is green on a clean clone.
+
+### Phase 1: Data (about 1 week)
+
+- SMARD client: full history from 2024 for 4 areas × 2 technologies; raw responses kept.
+- Open-Meteo client: Previous Runs for 2024 onwards, at the grid points; confirm the leakage rule
+  (3.3) and write a test for it.
+- Capacity series (3.2).
+- Checks (`checks.py`); a coverage report per area and year, like `rfb`'s site inventory (protocol 1.8).
+- `build.py` writes `data/benchmark`; `rfb`'s `load_benchmark` and `iter_batches` read it unchanged.
+- Measure how late SMARD publishes: at 09:00, which is the latest 15-min value available? If the
+  08:45 value is usually missing, the context ends earlier. Same decision as `rfb` protocol 2.5.
+
+**Done when:** one command rebuilds `data/benchmark` from nothing, and every check passes.
+
+### Phase 2: Backtest (1–2 weeks, mostly waiting for training)
+
+- Persistence and LightGBM (CPU, minutes).
+- Zero-shot: Chronos-2, TiRex-2 and t0-gamma, with and without weather. TTM-R3 is optional (it needs
+  its own environment).
+- LoRA fine-tuning of the best two to three models, with the `rfb.finetune` procedure unchanged, on a
+  GPU (see 8).
+- `report.py` writes `docs/results.md`: validation 2025, test 2026, per area.
+- Choose the first live model on **2025 validation only**: the lowest CRPS per technology. Runners-up
+  and LightGBM run in shadow.
+- Added rigour (missing in `rfb`): 3 seeds for the fine-tuned models, a Diebold-Mariano test or
+  bootstrap confidence intervals between models, and a calibration check (how often actuals fall in
+  each band).
+
+**Done when:** `results.md` can be regenerated from the stored predictions, and the first live model
+is chosen and saved.
+
+### Phase 3: Live pipeline (about 1 week)
+
+- **Schedule:** GitHub Actions cron. Cron runs in UTC and may start late, so the job is scheduled at
+  07:00 and 08:00 UTC and works out the 09:00 Berlin cut-off itself.
+  - The cut-off is enforced on the data, not the clock: only target values before 09:00, and only
+    weather runs published before 09:00, are used, whenever the job actually runs.
+  - A second run on the same day does nothing if the forecast already exists.
+- **Steps:** download (SMARD, Open-Meteo) → check → build inputs → forecast with every registered
+  model → store → publish.
+- **Fallbacks, in order:**
+  1. The live model with full inputs.
+  2. The live model without weather, if weather is missing.
+  3. LightGBM.
+  4. Persistence.
+
+  Each stored forecast records which level produced it. A day without any forecast counts as a
+  failure in the scores; it is never left out.
+- **Model files:** pretrained weights from Hugging Face, cached between runs; LoRA adapters from the
+  registry (5.4). Inference runs on CPU: 8–10 series, one forecast each per day.
+- **Scoring:** a daily job scores every forecast whose delivery day is published (D+2), with
+  `rfb.evaluate` on the same scored points as the backtest.
+
+**Done when:** the pipeline has run 14 days in a row without anyone touching it, and every day has a
+forecast and, two days later, a score.
+
+### Phase 4: Registry, shadow models, dashboard (about 1 week)
+
+- **Registry:** each model version records its training data version, code commit, settings, validation
+  scores, file location and status. Files are stored on the Hugging Face Hub or in ClearML (decide in
+  phase 0).
+- **Shadow:** every registered model forecasts every day; only the live model's forecast is the
+  "official" one.
+- **Promotion rule:** a challenger replaces the live model only if:
+  - its CRPS over the last 60 scored days is lower by at least a fixed margin (to be set), and
+  - the difference is significant (Diebold-Mariano), and
+  - its interval coverage is no worse.
+
+  The switch is a reviewed pull request, not automatic. Every switch is logged.
+- **Dashboard** (Streamlit on Community Cloud or a Hugging Face Space):
+  - Today's forecast: a band chart per area and technology, with the actual line filled in as it arrives.
+  - Rolling 30-day CRPS and nRMSE per model, live and shadow.
+  - Calibration: actual coverage of the 80% and 50% bands.
+  - Inputs: data freshness per source, missing values, weather drift against the training years.
+  - Model history: which model was live when, and why it changed.
+- **Alerts** (a GitHub issue opened automatically, or email):
+  - a forecast missing at 10:00;
+  - a data source late;
+  - CRPS above the persistence level for 3 days in a row;
+  - coverage far from its target.
+
+**Done when:** the dashboard is public and an alert has been tested end to end.
+
+### Phase 5: Serving and cost (about 1 week)
+
+- FastAPI service: `POST /forecast` (history plus weather in, quantiles out), `GET /health`,
+  `GET /models`; batch requests; Docker image built in CI.
+- Benchmarks per model: latency, throughput and peak memory, on CPU and GPU.
+- Optimisations to measure:
+  - LoRA weights merged into the base model;
+  - bf16 and int8;
+  - `torch.compile`;
+  - batch size.
+- **Cost versus accuracy chart:** cost per 1,000 forecasts against CRPS, one point per model and
+  optimisation, LightGBM included.
+- Optional: distil the best fine-tuned model into a small network or LightGBM trained on its forecasts;
+  how much accuracy is kept for how much less cost?
+
+**Done when:** `docker run` serves forecasts, and the cost chart is in the docs.
+
+### Phase 6: Retraining and extensions (ongoing)
+
+- **Monthly retraining:** refit on all data up to the previous month with the settings chosen in
+  phase 2. It joins the registry as a challenger and follows the phase 4 promotion rule.
+- Offshore wind for 50Hertz and TenneT, as extra sites in the wind model.
+- Weather combined with capacity weights (3.3, v2).
+- Optional: a national (`DE`) series as an extra site.
+
+### Phase 7: Write-up (2–3 days, after at least a month of live data)
+
+- A README written as a landing page: the problem, the headline chart, a link to the dashboard, the
+  architecture diagram, key decisions.
+- A technical post covering:
+  - backtest against live results;
+  - what the as-issued weather changed compared with short-range weather;
+  - fine-tuning against zero-shot;
+  - the cost chart;
+  - incidents from live operation and how they were handled.
+
+---
+
+## 6. Live system design
+
+### 6.1 Daily flow
+
+```
+07:00/08:00 UTC  cron ──► forecast job
+                          ├─ download SMARD (up to 09:00 Berlin) ─┐
+                          ├─ download Open-Meteo (runs < 09:00) ──┼─► checks ─► inputs ─► all registered models
+                          └─ store raw responses ─────────────────┘                          │
+                                                                          store + publish ◄──┘
+daily, later     cron ──► scoring job: SMARD actuals for D-2 ─► rfb.evaluate ─► scores ─► dashboard, alerts
+monthly          cron ──► retraining (GPU) ─► registry (challenger) ─► promotion rule ─► pull request
+```
+
+### 6.2 What a stored forecast contains
+
+Area, technology, issue time, the 156 steps × 9 quantiles, model name and version, fallback level,
+code commit, input data versions, and the time it was created. Stored forecasts are never changed or
+deleted.
+
+### 6.3 Proof of no hindsight
+
+Each day's forecast file is committed to a public data branch, or pushed to a public Hugging Face
+dataset, before the delivery day starts. The git or Hub timestamp shows it was made in advance.
+
+---
+
+## 7. Repository layout (planned)
+
+```
+Renewable-Forecast-Live/
+  README.md            this plan, later the landing page
+  UPSTREAM.md          rfb commit the reused code comes from
+  config.toml          years, issue time, areas, technologies, variables
+  pyproject.toml
+  src/rfl/
+    core/              copied from rfb: dataset, evaluate, solar, persistence, lgbm, zeroshot/, finetune/, remote/, report
+    ingest/            smard, openmeteo, capacity
+    checks.py
+    build.py
+    registry.py
+    live/              forecast, score
+    serve/             FastAPI app
+  monitor/             dashboard app
+  tests/
+  docs/                protocol (adapted from rfb), results, decisions
+  .github/workflows/   ci, forecast, score, retrain
+  Dockerfile
+```
+
+---
+
+## 8. Infrastructure and cost
+
+| Need | Plan | Cost |
+|---|---|---|
+| Daily jobs | GitHub Actions | Free (public repository) |
+| Inference | CPU on the Actions runner | Free |
+| Fine-tuning (phase 2 and monthly) | One GPU for a few hours. Options: Kaggle or Colab GPUs, a short cloud GPU rental, or ClearML with your own agent | Free, or a few euros a month |
+| Experiment tracking | ClearML (free hosted tier) with `rfb.remote` | Free |
+| Model files | Hugging Face Hub | Free |
+| Dashboard | Streamlit Community Cloud or Hugging Face Spaces | Free |
+| Published forecasts | Public data branch or Hugging Face dataset | Free |
+
+**Check:** the ClearML server and GPU used for the private benchmark may not be available for a
+personal project. Confirm before using them; otherwise use one of the options above.
+`rfb.remote` works with any ClearML server.
+
+---
+
+## 9. Risks and open decisions
+
+| # | Item | Plan / decision needed |
+|---|---|---|
+| 1 | May the `rfb` code be published? | Confirm before phase 0 (4.1) |
+| 2 | How `rfb` is reused | Recommended: copy, with `UPSTREAM.md` |
+| 3 | Exactly how `_previous_dayX` runs are defined | Confirm in phase 1; `_previous_day2` until then |
+| 4 | Capacity source per area | SMARD or Marktstammdatenregister; rolling maximum as fallback |
+| 5 | Publication delay at 09:00 | Measure in phase 1; context end follows |
+| 6 | Only one year (2024) for training in the validation run | Accepted; the refit uses 2024–2025, retraining adds more |
+| 7 | GPU for fine-tuning | See 8 |
+| 8 | API terms and model licences | Check in phase 0, before anything is published |
+| 9 | Grid-area weather from points | v1 mean of points, v2 capacity weights |
+| 10 | GitHub Actions cron delays | Cut-off enforced on data, two scheduled runs, alert at 10:00 |
+
+---
+
+## 10. Timeline (part-time)
+
+| Week | Phase |
+|---|---|
+| 1 | 0 Setup, start of 1 Data |
+| 2 | 1 Data |
+| 3–4 | 2 Backtest (fine-tuning runs alongside) |
+| 5 | 3 Live pipeline |
+| 6 | 4 Registry, shadow models, dashboard |
+| 7 | 5 Serving and cost |
+| 8 onwards | 6 Retraining and extensions; 7 Write-up once a month of live scores exists |
+
+After week 6 there is a working live system to show, so you can start applying from then.

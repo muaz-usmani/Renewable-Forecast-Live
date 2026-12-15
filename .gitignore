@@ -1,0 +1,14 @@
+# Data: raw downloads, built tables, predictions, live forecasts. Never committed (README 3.6).
+/data/
+
+# Python
+__pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+
+# Virtual environments and secrets
+.venv/
+.venv-ttm/
+.env

@@ -1,0 +1,9 @@
+# Project settings, read by rfl.config. Set RFL_CONFIG to use another file (the tests do).
+
+# Delivery year of each split (README 3.5). The validation run trains on `train` and makes
+# every choice on `val`; the refit trains on `train` and `val` and is scored on `test`.
+# The years must be consecutive. Model descriptions and report titles follow these values.
+[splits]
+train = 2024
+val = 2025
+test = 2026
