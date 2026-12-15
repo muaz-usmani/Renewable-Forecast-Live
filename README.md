@@ -62,13 +62,16 @@ SMARD is the Federal Network Agency's electricity market data platform. Its open
 
 | Item | Value |
 |---|---|
-| Endpoint, index | `https://www.smard.de/app/chart_data/{filter}/{region}/index_quarterhour.json` (start of each weekly file) |
+| Endpoint, index | `https://www.smard.de/app/chart_data/{filter}/{region}/index_quarterhour.json` (start of each weekly file: Monday 00:00 Europe/Berlin) |
 | Endpoint, data | `https://www.smard.de/app/chart_data/{filter}/{region}/{filter}_{region}_quarterhour_{timestamp}.json` |
 | Filters | 4068 solar; 4067 onshore wind; 1225 offshore wind |
 | Regions | `50Hertz`, `Amprion`, `TenneT`, `TransnetBW` (also `DE` for the whole country) |
 | Resolution | 15 min; timestamps in ms since epoch (UTC) |
-| Unit | MWh per quarter hour; × 4 gives average MW |
-| Freshness | Checked 2026-12-15: that day's values were already published up to 10:30 UTC |
+| Weekly file | 672 steps (668 or 676 in a week with a clock change); steps not yet published are `null` |
+| Unit | MWh per quarter hour; × 4 gives average MW. Checked: Germany's solar peak in June 2025 is 10,508 MWh per quarter hour, i.e. 42 GW |
+| Freshness | Checked 2026-12-15: that day's values were already published up to 10:30 UTC, and up to 13:00 UTC at 13:32 UTC |
+| Caching | The server sends an ETag but ignores `If-None-Match`, so a re-download is always a full response |
+| Client | `python -m rfl.ingest.smard sync --start 2023-12-01`; raw responses in `data/raw/smard/` |
 | Offshore | Only `50Hertz` and `TenneT` (Amprion returns 404) |
 | Terms | CC BY 4.0, credit "Bundesnetzagentur \| SMARD.de". Requests one at a time, raw responses cached ([docs/terms.md](docs/terms.md)). |
 

@@ -32,8 +32,10 @@ None of the models is gated. No licence restricts publishing forecasts.
   imprint also says that retrieval must not impair the website for other visitors, and that uses
   not covered by the guidelines need written consent from the Bundesnetzagentur. So the client:
   - sends requests one at a time, with a pause between them;
-  - stores every raw response and never downloads a stored file again;
-  - downloads the history once, then only the newest weekly files.
+  - stores every raw response;
+  - downloads the history once, then each day only the weeks that ended in the last 14 days
+    (the open week and late revisions), about 30 requests a day;
+  - looks for older revisions only on request (`--refresh-all`), not on a schedule.
 
   Written confirmation can be requested from smard@bnetza.de if needed.
 - **Accuracy.** The Bundesnetzagentur accepts no liability for correctness or completeness. The
@@ -122,7 +124,8 @@ on commercial use and none on publishing outputs, so forecasts can be published 
       Open-Meteo.com" link next to weather data; a no-warranty note.
 - [ ] Published dataset card: both credits, CC BY 4.0 links, a statement of what was changed, and the
       Open-Meteo citation.
-- [ ] SMARD client: one request at a time with a pause, raw responses cached, no repeated downloads.
+- [x] SMARD client: one request at a time with a pause, raw responses cached, only recent weeks downloaded again
+      (`rfl.ingest.smard`).
 - [ ] Open-Meteo client: stays within the rate limits; backfill spread over several days; retries
       with back-off.
 - [ ] Weather model fixed in phase 1, preferably a DWD ICON model (CC BY).

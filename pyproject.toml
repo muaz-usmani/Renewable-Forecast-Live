@@ -13,6 +13,7 @@ dependencies = [
     "pandas>=2.2",
     "pyarrow>=21",
     "lightgbm>=4",
+    "requests>=2.32",
 ]
 
 [project.optional-dependencies]
@@ -22,6 +23,7 @@ dev = [
     "pytest>=8",
     "ruff>=0.15",
     "mypy>=1.15",
+    "types-requests",
     "torch>=2.7",
 ]
 # Zero-shot models and LoRA fine-tuning. TTM-R3 needs its own environment.
