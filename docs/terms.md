@@ -58,25 +58,26 @@ None of the models is gated. No licence restricts publishing forecasts.
   grid points. Citation: Zippenfenig, P. (2023). Open-Meteo.com Weather API. Zenodo.
   https://doi.org/10.5281/ZENODO.7970649
 - **Underlying weather models.** Open-Meteo lists each provider's licence. DWD and ECMWF are
-  CC BY; the UK Met Office is CC BY-SA (share-alike). When the weather model is fixed in phase 1, a
-  DWD ICON model keeps every input CC BY. `best_match` may mix in other providers.
+  CC BY; the UK Met Office is CC BY-SA (share-alike). This project uses only DWD ICON-EU (`icon_eu`),
+  so every weather input is CC BY. `best_match` would mix in other providers.
 - **Rate limits (free API, per IP).**
   - Less than 600 calls per minute, 5,000 per hour, 10,000 per day and 300,000 per month.
   - A request counts as several calls if it asks for more than 10 variables or more than 2 weeks
     of data for one location. For example, 2 weeks with 15 variables count as 1.5 calls.
 
   Estimates for this project:
-  - **Daily job:** about 80–160 calls.
-  - **2024–2026 backfill from the Previous Runs API:** about 156 calls per grid point, so roughly
-    9,400 calls for 60 points. Spread it over 2–3 days and count each `_previous_dayN` column as a
-    variable.
+  - **Daily job:** about 85 calls (64 points, 13 variables, under 2 weeks each).
+  - **2024–2026 backfill from the Previous Runs API:** about 100 calls per point (one request per
+    month, 13 variables), so about 6,500 calls for 64 points. Each `_previous_dayN` column counts as
+    a variable. The client keeps under 500 calls a minute, 4,000 an hour and 9,000 a day; at the
+    daily limit it stops, and the next run carries on.
 
   GitHub Actions runner IPs are shared with other users, so an occasional rate-limit error is
   possible. The live pipeline's fallbacks (README phase 3) cover a missed weather download.
 - **No uptime guarantee** on the free API, and no warranty for the data. Open-Meteo may block
   applications that misuse the service without notice.
-- **Previous Runs API.** It is in the free tier. Most models are archived from January 2024; some
-  were added later or discontinued, so each model's coverage is checked in phase 1.
+- **Previous Runs API.** It is in the free tier. ICON-EU `_previous_day2` values start on 2024-01-20;
+  wind at 80 m and 120 m on 2024-02-17 (README 3.3).
 
 ### What `_previous_dayN` means for the leakage rule
 
@@ -126,9 +127,9 @@ on commercial use and none on publishing outputs, so forecasts can be published 
       Open-Meteo citation.
 - [x] SMARD client: one request at a time with a pause, raw responses cached, only recent weeks downloaded again
       (`rfl.ingest.smard`).
-- [ ] Open-Meteo client: stays within the rate limits; backfill spread over several days; retries
-      with back-off.
-- [ ] Weather model fixed in phase 1, preferably a DWD ICON model (CC BY).
+- [x] Open-Meteo client: stays within the rate limits, logs every request, retries with back-off
+      (`rfl.ingest.openmeteo`).
+- [x] Weather model fixed: DWD ICON-EU (CC BY).
 - [ ] LoRA adapters on the Hub: Apache-2.0 licence, change note, upstream notices (t0-gamma NOTICE).
 - [ ] Recheck this page before the first public release.
 

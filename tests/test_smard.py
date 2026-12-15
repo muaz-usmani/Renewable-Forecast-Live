@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 
 import pandas as pd
 import pytest
-import requests
+from fakehttp import client, ok
 
 from rfl.ingest import smard
 
@@ -23,36 +23,6 @@ def week(start_ms, values=None, steps=672):
 
 def index(*starts):
     return json.dumps({"timestamps": list(starts)}).encode()
-
-
-class Response:
-    def __init__(self, status, content=b"", headers=None):
-        self.status_code, self.content, self.headers = status, content, headers or {}
-
-
-class FakeSession:
-    """Serves queued responses per URL, in order; records every request."""
-
-    def __init__(self, routes):
-        self.routes = {url: list(r) for url, r in routes.items()}
-        self.headers = {}
-        self.calls = []
-
-    def get(self, url, timeout):
-        self.calls.append(url)
-        item = self.routes[url].pop(0) if len(self.routes[url]) > 1 else self.routes[url][0]
-        if isinstance(item, Exception):
-            raise item
-        return item
-
-
-def client(routes, sleeps=None):
-    sleeps = sleeps if sleeps is not None else []
-    return smard.Client(FakeSession(routes), pause_s=1.0, sleep=sleeps.append, clock=lambda: 0.0), sleeps
-
-
-def ok(content):
-    return [Response(200, content)]
 
 
 # ---------------------------------------------------------------- parsing
@@ -107,34 +77,6 @@ def test_needs_download():
     assert not smard.needs_download(W1, stored=True, now=T0 + timedelta(days=30), refresh_days=14)
     assert smard.needs_download(W1, stored=True, now=T0, refresh_days=14)  # ended 7 days before T0
     assert smard.needs_download(W1, stored=True, now=T0 + timedelta(days=30), refresh_days=14, refresh_all=True)
-
-
-# ---------------------------------------------------------------- http
-
-
-def test_client_pauses_between_requests():
-    c, sleeps = client({"u": ok(b"x")})
-    c.get("u")
-    c.get("u")
-    assert sleeps == [1.0]  # the fake clock never moves, so the whole pause is waited
-
-
-def test_client_retries_with_backoff_then_succeeds():
-    routes = {"u": [requests.ConnectionError("reset"), Response(503), Response(429, headers={"Retry-After": "30"}), Response(200, b"x")]}
-    c, sleeps = client(routes)
-    assert c.get("u") == b"x"
-    assert c.requests == 4
-    assert [s for s in sleeps if s != 1.0] == [2.0, 4.0, 30.0]
-
-
-def test_client_gives_up_and_does_not_retry_404():
-    c, _ = client({"u": [Response(500)]})
-    with pytest.raises(smard.SmardError, match="gave up after 5"):
-        c.get("u")
-    c, _ = client({"u": [Response(404)]})
-    with pytest.raises(smard.SmardError, match="HTTP 404"):
-        c.get("u")
-    assert c.requests == 1
 
 
 # ---------------------------------------------------------------- sync and store

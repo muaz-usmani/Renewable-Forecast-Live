@@ -107,36 +107,47 @@ uses the forecasts that were actually available at 09:00.
 
 | Item | Value |
 |---|---|
-| Backtest | Open-Meteo **Previous Runs API** (`previous-runs-api.open-meteo.com`): variables with the suffix `_previous_day1`, `_previous_day2`, ... are values from earlier model runs |
-| Coverage | Checked 2026-12-15: filled from 2024; empty for 2022 and 2023 |
-| Live | Open-Meteo **Forecast API**, same model (`best_match` or a fixed model, decided in phase 1) |
-| Resolution | Hourly, interpolated linearly to 15 min (as in `rfb`, `zeroshot/batch.fill_gaps`) |
-| Terms | Free for non-commercial use; data CC BY 4.0 with a "Weather data by Open-Meteo.com" link; under 10,000 calls a day, so the backfill is spread over 2–3 days ([docs/terms.md](docs/terms.md)). |
+| Model | DWD **ICON-EU** (`icon_eu`, about 7 km). ICON-D2 does not reach 48 hours ahead, which `_previous_day2` needs. DWD data is CC BY. |
+| Backtest and live | Open-Meteo **Previous Runs API** (`previous-runs-api.open-meteo.com`), `_previous_day2` variables only: the latest run that started at least 48 hours before the valid time. The live job uses the same API, so training and serving read the same definition. |
+| Coverage | Checked 2026-12-15: from 2024-01-20 12:00 UTC; wind at 80 m and 120 m from 2024-02-17 12:00 UTC. Full backfill of all 64 points (2,304 files, 6,430 weighted calls, about 2 h): one hole in the archive, the same at every point. From 2026-04-07 13:00 to 2026-04-11 11:00 UTC (95 h), `_previous_day2` is null for shortwave and diffuse radiation, cloud cover, wind speed and direction at 120 m, and gusts. `_previous_day3` has these values. It comes from an older run, so it is still leak-free, and checks.py will use it to fill the hole. |
+| Resolution | Hourly, UTC. Radiation is the mean over the preceding hour, other variables are instantaneous. Interpolated to 15 min in the dataset build (as in `rfb`, `zeroshot/batch.fill_gaps`). |
+| Terms | Free for non-commercial use; data CC BY 4.0 with a "Weather data by Open-Meteo.com" link; under 10,000 calls a day ([docs/terms.md](docs/terms.md)). |
+| Client | `python -m rfl.ingest.openmeteo sync --start 2024-01-01`; one request per point and month, raw responses in `data/raw/openmeteo/`, every request logged with its weight; stays under 500 calls a minute, 4,000 an hour and 9,000 a day. |
 
 **Leakage rule:** for each target time, use only forecasts published before 09:00 on day N.
-Open-Meteo defines `_previous_dayN` as the value predicted N × 24 hours before the valid time.
-`_previous_day2` is therefore safe for every step of the forecast: even the last step of the delivery
-day uses a forecast made about 9 hours before the cut-off. `_previous_day1` would use forecasts made
-after the cut-off for most of the delivery day, so it is not used ([docs/terms.md](docs/terms.md)).
-Phase 1 confirms how Open-Meteo picks the run when none started exactly N × 24 hours earlier. A test
-checks the rule.
+`_previous_day2` is the latest run that started at least 48 hours before the valid time, so it is
+safe for every step of the forecast: even the last step of the delivery day uses a run that started
+about 9 hours before the cut-off ([docs/terms.md](docs/terms.md)). `_previous_day1` would use runs
+from after the cut-off for most of the delivery day, so it is not used.
 
-**Training/serving skew:** the backtest reads archived forecasts, live runs read the current forecast.
-Every live weather download is stored as received. After a few weeks, the archived and live values for
-the same days are compared to confirm they match.
+Checked 2026-12-15: the archive already has `_previous_day2` values up to two days ahead. For those
+hours the run 48 hours earlier does not exist yet, so the value comes from the newest run so far and
+can still change. It never comes from a newer run than the rule allows. At 09:00 every run the
+forecast needs (those started up to 22:45 UTC on day N−1) has been published, so the values it reads
+are final. A test on the stored live downloads checks this (phase 3).
+
+**Training/serving skew:** every live weather download is stored as received. After a few weeks, the
+values the live job read are compared with the archive's values for the same hours. They should match.
 
 **From points to areas:** a grid area covers a large region, but the weather API returns points.
 
-- **v1:** a fixed grid of points in each area (about 10–20). Their mean, plus the spread between them
-  for radiation and wind speed.
+- **v1:** 13–20 points spread over each area (towns, in [src/rfl/areas.py](src/rfl/areas.py)); 64 in
+  total. Their mean, plus the spread between them for radiation and hub-height wind speed. Wind
+  directions are averaged as unit vectors.
 - **v2:** each point weighted by the installed capacity near it (from the Marktstammdatenregister).
 - **Sun position:** computed at each area's capacity-weighted centre with `rfb.solar`. In v1 the
-  geographic centre is used.
+  mean of the points is used.
 
-**Variables:** about 10 per technology. Solar: shortwave, direct and diffuse radiation, cloud cover
-(low, mid, high), temperature, snow depth. Wind: wind speed and direction at 10 m, 80 m and 120 m,
-gusts, temperature, air pressure. The final list goes in `metadata.json`, in the same format `rfb`
-uses (`weather_columns` with `available_for`).
+**Variables (13):**
+- Solar: shortwave, direct and diffuse radiation, total cloud cover, temperature.
+- Wind: wind speed and direction at 10 m, 80 m and 120 m, gusts, temperature, surface pressure.
+
+Low, mid and high cloud cover and snow depth are not archived as `_previous_day2`, so they are not
+used. The list is in `rfl.ingest.openmeteo.VARIABLES` and goes into `metadata.json` in `rfb`'s format
+(`weather_columns` with `available_for`).
+
+**Effect on the training year:** weather inputs start on 2024-01-20 for solar and on 2024-02-17 for
+wind, so the 2024 training data is about 11 months for solar and 10.5 for wind.
 
 ### 3.4 Time
 
@@ -441,10 +452,10 @@ personal project. Confirm before using them; otherwise use one of the options ab
 |---|---|---|
 | 1 | May the `rfb` code be published? | Confirm before phase 0 (4.1) |
 | 2 | How `rfb` is reused | Recommended: copy, with `UPSTREAM.md` |
-| 3 | Exactly how `_previous_dayX` runs are defined | Defined as N × 24 h before the valid time; `_previous_day2` is safe ([docs/terms.md](docs/terms.md)). Phase 1 confirms how runs are picked. |
+| 3 | Exactly how `_previous_dayX` runs are defined | `_previous_day2` is the latest run that started at least 48 h before the valid time; safe at 09:00 (3.3). A check on stored live downloads follows in phase 3. |
 | 4 | Capacity source per area | SMARD or Marktstammdatenregister; rolling maximum as fallback |
 | 5 | Publication delay at 09:00 | Measure in phase 1; context end follows |
-| 6 | Only one year (2024) for training in the validation run | Accepted; the refit uses 2024–2025, retraining adds more |
+| 6 | Only one year (2024) for training in the validation run, and weather only from 2024-01-20 (wind at hub height from 2024-02-17) | Accepted; the refit uses 2024–2025, retraining adds more |
 | 7 | GPU for fine-tuning | See 8 |
 | 8 | API terms and model licences | Checked 2026-12-15: all allow it, with attribution ([docs/terms.md](docs/terms.md)). Recheck before the first public release. |
 | 9 | Grid-area weather from points | v1 mean of points, v2 capacity weights |
