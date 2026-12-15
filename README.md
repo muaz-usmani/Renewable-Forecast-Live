@@ -70,6 +70,7 @@ SMARD is the Federal Network Agency's electricity market data platform. Its open
 | Unit | MWh per quarter hour; × 4 gives average MW |
 | Freshness | Checked 2026-12-15: that day's values were already published up to 10:30 UTC |
 | Offshore | Only `50Hertz` and `TenneT` (Amprion returns 404) |
+| Terms | CC BY 4.0, credit "Bundesnetzagentur \| SMARD.de". Requests one at a time, raw responses cached ([docs/terms.md](docs/terms.md)). |
 
 **The series ("sites" in `rfb` terms):**
 
@@ -107,12 +108,15 @@ uses the forecasts that were actually available at 09:00.
 | Coverage | Checked 2026-12-15: filled from 2024; empty for 2022 and 2023 |
 | Live | Open-Meteo **Forecast API**, same model (`best_match` or a fixed model, decided in phase 1) |
 | Resolution | Hourly, interpolated linearly to 15 min (as in `rfb`, `zeroshot/batch.fill_gaps`) |
-| Terms | Free for non-commercial use, with limits on daily calls; attribution required. Check current terms in phase 0. |
+| Terms | Free for non-commercial use; data CC BY 4.0 with a "Weather data by Open-Meteo.com" link; under 10,000 calls a day, so the backfill is spread over 2–3 days ([docs/terms.md](docs/terms.md)). |
 
-**Leakage rule:** for each target time in the delivery day, use the latest forecast run that was
-published before 09:00 on day N. Run times plus publication delay decide which `_previous_dayX`
-column that is. Phase 1 confirms exactly how Open-Meteo defines `_previous_dayX`. Until then,
-`_previous_day2` is used everywhere; it is safe but slightly worse. A test checks the rule.
+**Leakage rule:** for each target time, use only forecasts published before 09:00 on day N.
+Open-Meteo defines `_previous_dayN` as the value predicted N × 24 hours before the valid time.
+`_previous_day2` is therefore safe for every step of the forecast: even the last step of the delivery
+day uses a forecast made about 9 hours before the cut-off. `_previous_day1` would use forecasts made
+after the cut-off for most of the delivery day, so it is not used ([docs/terms.md](docs/terms.md)).
+Phase 1 confirms how Open-Meteo picks the run when none started exactly N × 24 hours earlier. A test
+checks the rule.
 
 **Training/serving skew:** the backtest reads archived forecasts, live runs read the current forecast.
 Every live weather download is stored as received. After a few weeks, the archived and live values for
@@ -234,6 +238,7 @@ Each phase ends with something that runs and is tested. Rough time assumes part-
 - The year refactor (4.2); all copied tests pass.
 - CI (GitHub Actions): pytest on CPU with synthetic data, ruff, type checks with mypy or pyright.
 - Check the terms of SMARD, Open-Meteo and each model's licence (Chronos-2, TiRex-2, t0-gamma).
+  Done 2026-12-15: all allow this project, with attribution ([docs/terms.md](docs/terms.md)).
 
 **Done when:** CI is green on a clean clone.
 
@@ -433,12 +438,12 @@ personal project. Confirm before using them; otherwise use one of the options ab
 |---|---|---|
 | 1 | May the `rfb` code be published? | Confirm before phase 0 (4.1) |
 | 2 | How `rfb` is reused | Recommended: copy, with `UPSTREAM.md` |
-| 3 | Exactly how `_previous_dayX` runs are defined | Confirm in phase 1; `_previous_day2` until then |
+| 3 | Exactly how `_previous_dayX` runs are defined | Defined as N × 24 h before the valid time; `_previous_day2` is safe ([docs/terms.md](docs/terms.md)). Phase 1 confirms how runs are picked. |
 | 4 | Capacity source per area | SMARD or Marktstammdatenregister; rolling maximum as fallback |
 | 5 | Publication delay at 09:00 | Measure in phase 1; context end follows |
 | 6 | Only one year (2024) for training in the validation run | Accepted; the refit uses 2024–2025, retraining adds more |
 | 7 | GPU for fine-tuning | See 8 |
-| 8 | API terms and model licences | Check in phase 0, before anything is published |
+| 8 | API terms and model licences | Checked 2026-12-15: all allow it, with attribution ([docs/terms.md](docs/terms.md)). Recheck before the first public release. |
 | 9 | Grid-area weather from points | v1 mean of points, v2 capacity weights |
 | 10 | GitHub Actions cron delays | Cut-off enforced on data, two scheduled runs, alert at 10:00 |
 
