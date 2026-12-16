@@ -9,6 +9,7 @@ not legal advice.
 | Source | Licence | Use here | Obligations |
 |---|---|---|---|
 | SMARD (Bundesnetzagentur) | CC BY 4.0 for market data | Allowed: download, store, adapt, republish | Credit "Bundesnetzagentur \| SMARD.de"; retrieve gently |
+| Marktstammdatenregister (Bundesnetzagentur) | Datenlizenz Deutschland – Namensnennung – 2.0 (DL-DE-BY-2.0) | Allowed: use, combine, publish derived data | Credit the Bundesnetzagentur with a licence link; publish only area totals |
 | Open-Meteo API | CC BY 4.0 data; free API for non-commercial use only | Allowed: this is a non-commercial project without ads or subscriptions | Link "Weather data by Open-Meteo.com" wherever the data is shown; stay within the rate limits |
 | Chronos-2 (`amazon/chronos-2`) | Apache-2.0 | Allowed: run, fine-tune, publish forecasts and adapters | Licence and notices with redistributed adapters |
 | TiRex-2 (`NX-AI/TiRex-2`) | Apache-2.0 | Allowed | As above |
@@ -42,6 +43,26 @@ None of the models is gated. No licence restricts publishing forecasts.
   pages say nothing about revisions; the project tracks them itself (README 3.1).
 - **Source.** SMARD receives the data from ENTSO-E. No exclusion of third-party data from the
   licence is stated.
+
+## Marktstammdatenregister
+
+Checked 2026-12-16.
+
+- **Licence.** The download page marks every bulk export (Gesamtdatenexport) "Datenlizenz
+  Deutschland – Namensnennung – Version 2.0". The terms of use (imprint) put the site's data
+  under the same licence "unless otherwise indicated"; the site's other content is CC BY-ND 3.0 DE.
+  DL-DE-BY-2.0 allows copying, combining with other data and publishing, commercially or not.
+- **Attribution.** Name the provider and link the licence, e.g. "Marktstammdatenregister,
+  © Bundesnetzagentur, dl-de/by-2-0 (https://www.govdata.de/dl-de/by-2-0)", and state that the
+  data was changed (summed per control area and day).
+- **What is published.** Only daily capacity totals per control area and technology. The unit-level
+  tables stay in `data/` (not committed): small units carry addresses and municipalities, and
+  there is no reason to republish them.
+- **Retrieval.** The imprint asks that retrieval not impair the site for others. The export is one
+  file of about 3.3 GB; the client downloads it once, resumes a broken download with a range
+  request instead of starting again, and never runs downloads in parallel.
+- **Availability.** On 2026-12-16 the download host reset every HTTPS request for a while, then
+  served normally. The live job needs a fallback: keep using the last series (README 3.2).
 
 ## Open-Meteo
 
@@ -130,6 +151,9 @@ on commercial use and none on publishing outputs, so forecasts can be published 
 - [x] Open-Meteo client: stays within the rate limits, logs every request, retries with back-off
       (`rfl.ingest.openmeteo`).
 - [x] Weather model fixed: DWD ICON-EU (CC BY).
+- [x] Marktstammdatenregister: one export at a time, resumable download, units kept local
+      (`rfl.ingest.mastr`).
+- [ ] Dashboard and dataset card: Marktstammdatenregister credit with the DL-DE-BY-2.0 link.
 - [ ] LoRA adapters on the Hub: Apache-2.0 licence, change note, upstream notices (t0-gamma NOTICE).
 - [ ] Recheck this page before the first public release.
 
@@ -137,6 +161,9 @@ on commercial use and none on publishing outputs, so forecasts can be published 
 
 - SMARD: [data use (English)](https://www.smard.de/en/datennutzung),
   [data use (German)](https://www.smard.de/home/datennutzung), [imprint](https://www.smard.de/en/impressum)
+- Marktstammdatenregister: [download page](https://www.marktstammdatenregister.de/MaStR/Datendownload),
+  [terms of use](https://www.marktstammdatenregister.de/MaStR/Startseite/Impressum),
+  [DL-DE-BY-2.0](https://www.govdata.de/dl-de/by-2-0)
 - Open-Meteo: [terms](https://open-meteo.com/en/terms), [licence](https://open-meteo.com/en/licence),
   [pricing](https://open-meteo.com/en/pricing), [Previous Runs API](https://open-meteo.com/en/docs/previous-runs-api)
 - Models: [Chronos-2](https://huggingface.co/amazon/chronos-2),

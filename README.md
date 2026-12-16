@@ -90,14 +90,27 @@ values. Both are kept, and their difference is reported.
 ### 3.2 Normalising by installed capacity
 
 `rfb` divides power by a constant installed capacity (protocol 2.1). Here capacity grows quickly,
-especially for solar, so a constant would distort the target over the years.
+especially for solar, so a constant would distort the target over the years. The target is
+generation divided by the installed capacity of its area and technology on that day.
 
-- **Plan:** a capacity series for each grid area and technology, monthly, with linear interpolation
-  between months. The target is generation divided by the capacity at that time.
-- **Source (decide in phase 1):** SMARD's installed capacity data, or the Marktstammdatenregister
-  (Germany's official register of generating units), summed by area and month.
-- **Fallback, if neither works per area:** divide by a rolling 365-day maximum of generation. Only
-  past data is used for this, so it can be computed the same way live.
+| Item | Value |
+|---|---|
+| Source | The **Marktstammdatenregister** (MaStR), Germany's official register of generating units: the daily bulk export (about 3.3 GB of zipped UTF-16 XML, 6.8 million units on 2026-12-16). Licence DL-DE-BY-2.0 ([docs/terms.md](docs/terms.md)). |
+| Area of a unit | 1. its location's grid connection point (`RegelzoneNetzanschlusspunkt`); 2. the unit's own `VorlaeufigeRegelzonenDerEinheit`; 3. the area holding most capacity in its municipality. Checked 2026-12-16: 87 % of solar capacity is placed by 1, 10 % by 2, 2 % by 3; nothing left unplaced but 0.02 GW offshore. |
+| Rule | A unit counts on day d (Berlin) if it was commissioned by d, not shut down for good by d, and **registered at least 2 days before d**. A forecast issued on day D for D+1 therefore uses registrations up to D−1, which the export dated D holds. The same rule in the backtest and live. |
+| Effect of the rule | Registration lags commissioning: for solar, half of the capacity is registered within a week, 80 % within a month. Capacity as known at the time is 1.8 % lower for solar (0.6–3.2 %) and 0.3 % lower for onshore wind than with today's knowledge, and the gap moves slowly. |
+| Range | From 2023-01-01. Earlier the register was still being filled (existing units had until 31 January 2021), and the rule undercounts by up to a factor of 3. |
+| Cross-check | SMARD's yearly values per area (filters 188 solar, 186 onshore, 4076 offshore; for 1 January, published in late December). From 2022 most agree within 3 %; SMARD's own outliers reach 11 % (50Hertz solar 2024, TransnetBW solar 2025). As a normaliser they were rejected: a growth rule built on them jumped by up to 19 % at New Year. |
+| Client | `python -m rfl.ingest.mastr download`, `... extract`, then `python -m rfl.ingest.capacity build` (daily series in `data/standard/mastr/<export date>/`); `python -m rfl.ingest.capacity compare` for the SMARD check. |
+
+- **Peak output relative to capacity falls by about 5–10 % a year for solar** in every area
+  (e.g. 50Hertz 0.67, 0.60, 0.56 in 2024–2026). The capacity series is smooth, so the cause is on
+  the generation side, likely curtailment at negative prices and the 60 % feed-in limit for new
+  small systems since 2025. The models have to cope with this drift; it is a reason to retrain.
+- **Live:** the export is downloaded once a day before the run (about 12 minutes at the speeds
+  seen so far, plus 1.5 minutes to extract). If that is too heavy for the daily job, a weekly
+  download costs about 0.3 % more undercount (checked 2026-12-16), or the MaStR web service gives
+  daily changes (needs a free account). Decide in phase 3.
 - Metrics stay in % of capacity, as in `rfb`, so the results can be compared across areas.
 
 ### 3.3 Weather: forecasts as issued, from Open-Meteo
@@ -230,7 +243,9 @@ weather variables).
 |---|---|
 | `ingest/smard.py` | Index and weekly downloads, retries, storing raw responses, MWh to MW, merging revisions |
 | `ingest/openmeteo.py` | Previous Runs (backtest) and Forecast (live) clients, the run-time leakage rule, combining points into areas |
-| `ingest/capacity.py` | Capacity series per area and month (3.2) |
+| `ingest/mastr.py` | Marktstammdatenregister export: download, parse, area of each unit (3.2) |
+| `ingest/capacity.py` | Daily capacity series per area and technology, the as-known rule, the SMARD comparison (3.2) |
+| `ingest/smard_capacity.py` | SMARD's yearly capacity values, the cross-check (3.2) |
 | `checks.py` | Schema and range checks on every input (pandera): missing values, units, freshness, duplicates |
 | `build.py` | Standard tables to `data/benchmark` in `rfb`'s format |
 | `live/forecast.py` | One daily run: cut-off at 09:00, build the forecast inputs, run all registered models, store |
@@ -261,7 +276,7 @@ Each phase ends with something that runs and is tested. Rough time assumes part-
 - SMARD client: full history from 2024 for 4 areas × 2 technologies; raw responses kept.
 - Open-Meteo client: Previous Runs for 2024 onwards, at the grid points; confirm the leakage rule
   (3.3) and write a test for it.
-- Capacity series (3.2).
+- Capacity series (3.2). Done 2026-12-16: Marktstammdatenregister, daily, checked against SMARD.
 - Checks (`checks.py`); a coverage report per area and year, like `rfb`'s site inventory (protocol 1.8).
 - `build.py` writes `data/benchmark`; `rfb`'s `load_benchmark` and `iter_batches` read it unchanged.
 - Measure how late SMARD publishes: at 09:00, which is the latest 15-min value available? If the
@@ -413,7 +428,7 @@ Renewable-Forecast-Live/
   pyproject.toml
   src/rfl/
     core/              copied from rfb: dataset, evaluate, solar, persistence, lgbm, zeroshot/, finetune/, remote/, report
-    ingest/            smard, openmeteo, capacity
+    ingest/            smard, openmeteo, mastr, capacity, smard_capacity
     checks.py
     build.py
     registry.py
@@ -453,7 +468,7 @@ personal project. Confirm before using them; otherwise use one of the options ab
 | 1 | May the `rfb` code be published? | Confirm before phase 0 (4.1) |
 | 2 | How `rfb` is reused | Recommended: copy, with `UPSTREAM.md` |
 | 3 | Exactly how `_previous_dayX` runs are defined | `_previous_day2` is the latest run that started at least 48 h before the valid time; safe at 09:00 (3.3). A check on stored live downloads follows in phase 3. |
-| 4 | Capacity source per area | SMARD or Marktstammdatenregister; rolling maximum as fallback |
+| 4 | Capacity source per area | Decided 2026-12-16: Marktstammdatenregister, daily, as known at the time; SMARD's yearly values only as a check (3.2) |
 | 5 | Publication delay at 09:00 | Measure in phase 1; context end follows |
 | 6 | Only one year (2024) for training in the validation run, and weather only from 2024-01-20 (wind at hub height from 2024-02-17) | Accepted; the refit uses 2024–2025, retraining adds more |
 | 7 | GPU for fine-tuning | See 8 |
