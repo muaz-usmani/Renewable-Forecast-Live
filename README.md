@@ -248,6 +248,7 @@ weather variables).
 | `ingest/smard_capacity.py` | SMARD's yearly capacity values, the cross-check (3.2) |
 | `checks.py` | Checks on every input (schema, grid, duplicates, missing values, physical ranges, output above capacity, flat lines, solar at night, freshness, capacity jumps), and the inventory per input, area and year. Plain pandas rather than pandera: most checks compare across time or sources, which schemas do not express. |
 | `build.py` | Runs the checks, then writes `data/benchmark` in `rfb`'s format: sites are area × technology (e.g. `TenneT_solar`), target divided by that day's capacity, area weather interpolated to the middle of each 15-min interval (radiation and gusts at the middle of their hour), wind directions as sine and cosine |
+| `rebuild.py` | One command for phase 1's "done when": downloads what is new from SMARD, Open-Meteo (plus the `previous_day3` fill) and the Marktstammdatenregister (a new export when the stored one is over 7 days old), rebuilds the daily capacity, then runs `build.py`. `--offline` rebuilds from stored data only |
 | `live/forecast.py` | One daily run: cut-off at 09:00, build the forecast inputs, run all registered models, store |
 | `live/score.py` | Score the forecasts whose day has been published; rolling metrics |
 | `registry.py` | Models with version, data version, code commit, validation scores and status (live, shadow, retired) |
@@ -289,6 +290,10 @@ Each phase ends with something that runs and is tested. Rough time assumes part-
   08:45 value is usually missing, the context ends earlier. Same decision as `rfb` protocol 2.5.
 
 **Done when:** one command rebuilds `data/benchmark` from nothing, and every check passes.
+Met 2026-12-16 with `python -m rfl.rebuild`: an update run took 2.5 minutes (32 SMARD requests, 107
+Open-Meteo calls, the stored capacity export kept) and the build passed with 0 errors and 5 warnings.
+From nothing it takes over 2 hours, nearly all of it the weather history. Still open in phase 1: how late
+SMARD publishes at 09:00.
 
 ### Phase 2: Backtest (1–2 weeks, mostly waiting for training)
 
@@ -437,6 +442,7 @@ Renewable-Forecast-Live/
     ingest/            smard, openmeteo, mastr, capacity, smard_capacity
     checks.py
     build.py
+    rebuild.py
     registry.py
     live/              forecast, score
     serve/             FastAPI app
