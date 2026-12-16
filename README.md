@@ -249,8 +249,10 @@ weather variables).
 | `checks.py` | Checks on every input (schema, grid, duplicates, missing values, physical ranges, output above capacity, flat lines, solar at night, freshness, capacity jumps), and the inventory per input, area and year. Plain pandas rather than pandera: most checks compare across time or sources, which schemas do not express. |
 | `build.py` | Runs the checks, then writes `data/benchmark` in `rfb`'s format: sites are area × technology (e.g. `TenneT_solar`), target divided by that day's capacity, area weather interpolated to the middle of each 15-min interval (radiation and gusts at the middle of their hour), wind directions as sine and cosine |
 | `rebuild.py` | One command for phase 1's "done when": downloads what is new from SMARD, Open-Meteo (plus the `previous_day3` fill) and the Marktstammdatenregister (a new export when the stored one is over 7 days old), rebuilds the daily capacity, then runs `build.py`. `--offline` rebuilds from stored data only |
-| `live/forecast.py` | One daily run: cut-off at 09:00, build the forecast inputs, run all registered models, store |
-| `live/score.py` | Score the forecasts whose day has been published; rolling metrics |
+| `live/forecast.py` | One daily run: inputs as known at the 09:00 cut-off, checks, every model with its fallback level, stored per issue day (156 steps × 9 quantiles, capacity, record of inputs, checks, models and code commit); a stored live forecast is never replaced |
+| `live/models.py` | Until the registry: LightGBM trained as the live model (rounds from 2024→2025, refit on 2024–2025), saved with a version; persistence |
+| `live/score.py` | Score the forecasts whose day has been published (CRPS, MAE and bias of the median, share inside the 10–90 % band); a site-day without a forecast is a failure |
+| `live/replay.py`, `live/report.py` | Proxy live test: the daily run replayed for past days, scored, and an HTML report (`data/replay/report.html`) |
 | `registry.py` | Models with version, data version, code commit, validation scores and status (live, shadow, retired) |
 | `monitor/` | Dashboard app and alert rules |
 | `serve/` | FastAPI service and Dockerfile |
@@ -336,6 +338,14 @@ is chosen and saved.
 
 **Done when:** the pipeline has run 14 days in a row without anyone touching it, and every day has a
 forecast and, two days later, a score.
+
+**Proxy live test first (added 2026-12-16):** `python -m rfl.live.replay` runs the same daily code
+for the last 14 past issue days, with the inputs as known at each cut-off, scores them and writes
+`data/replay/report.html`; `--update` downloads new data first. It checks the whole pipeline in
+about 35 seconds without waiting for 09:00. Generation counts as published 30 minutes after each
+interval (an assumption until the phase 1 measurement). The replayed days fall in the 2026 test
+year, so replay scores check the pipeline and are never used to choose a model. First run: every
+issue day 2026-12-01 to 12-14 issued by LightGBM, no check errors.
 
 ### Phase 4: Registry, shadow models, dashboard (about 1 week)
 
@@ -444,7 +454,7 @@ Renewable-Forecast-Live/
     build.py
     rebuild.py
     registry.py
-    live/              forecast, score
+    live/              forecast, models, score, replay, report
     serve/             FastAPI app
   monitor/             dashboard app
   tests/

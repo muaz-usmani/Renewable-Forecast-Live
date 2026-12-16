@@ -1,0 +1,121 @@
+"""Proxy live test: run the daily forecast for past days, score it, and write a report.
+
+For each issue day D, rfl.live.forecast.issue runs exactly as the 09:00 job will: inputs as
+known at the cut-off, checks, every model with its fallbacks, the stored record. Then
+rfl.live.score scores every day whose delivery day is published, and rfl.live.report writes
+data/replay/report.html.
+
+Days: by default the last --days issue days whose delivery day SMARD has complete. They fall in
+the 2026 test year: replay scores are for checking the pipeline, never for choosing a model
+(README 3.5). LightGBM is the live model as it will be trained (on 2024-2025); it is trained
+from data/benchmark the first time and then reused (rfl.live.models).
+
+Replay files go to data/replay/ and are replaced on every run; live files (data/live/) never are.
+
+Usage:
+    python -m rfl.live.replay                    # last 14 days
+    python -m rfl.live.replay --days 30
+    python -m rfl.live.replay --update           # rfl.rebuild first: new data, then the replay
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import shutil
+import time
+import webbrowser
+from datetime import date, timedelta
+from pathlib import Path
+
+from rfl import build, rebuild
+from rfl.core import dataset as ds
+from rfl.live import forecast as live_forecast
+from rfl.live import models as live_models
+from rfl.live import report as live_report
+from rfl.live import score as live_score
+
+log = logging.getLogger(__name__)
+
+REPLAY_DIR = Path("data/replay")
+DAYS = 14
+
+
+def replay_days(inp: live_forecast.Inputs, n: int, end: date | None = None) -> list[date]:
+    """The last n issue days whose delivery day is complete (or whose delivery day is <= end)."""
+    last_delivery = build.last_complete_day(inp.gen, live_forecast.SERIES)
+    if end is not None:
+        last_delivery = min(last_delivery, end + timedelta(days=1))
+    last_issue = last_delivery - timedelta(days=1)
+    return [last_issue - timedelta(days=i) for i in range(n - 1, -1, -1)]
+
+
+def run(n_days: int = DAYS, end: date | None = None, out_dir: Path = REPLAY_DIR, retrain: bool = False) -> Path:
+    steps: list[tuple[str, bool, str]] = []
+    t = time.monotonic()
+    inp = live_forecast.load_inputs()
+    steps.append(("load inputs", True, f"generation downloaded up to {inp.versions['generation_last_download_utc']}, "
+                  f"capacity export {inp.versions['capacity_export']} ({time.monotonic() - t:.0f} s)"))
+    t = time.monotonic()
+    have = all(live_models.load(a) is not None for a in ("pv", "wind"))
+    bench = None if have and not retrain else ds.load_benchmark(build.OUT_DIR)
+    lg = live_models.ensure_lightgbm(["pv", "wind"], bench, retrain=retrain)
+    steps.append(("models", True, "; ".join(f"LightGBM {a} {m.version} (trained on {m.info['trained_on']})" for a, m in lg.items())
+                  + f"; persistence ({time.monotonic() - t:.0f} s)"))
+
+    days = replay_days(inp, n_days, end)
+    if (out_dir / "forecasts").exists():
+        shutil.rmtree(out_dir / "forecasts")
+    t = time.monotonic()
+    failed = []
+    for d in days:
+        try:
+            f, rec = live_forecast.issue(d, inp, lg, mode="replay")
+            live_forecast.store(f, rec, out_dir, overwrite=True)
+            log.info("%s: %s", d, sorted({s["live_model"] or "none" for s in rec["sites"]}))
+        except Exception as e:  # a day that cannot be issued is reported, the others go on
+            log.exception("issue day %s failed", d)
+            failed.append(f"{d}: {type(e).__name__}: {e}")
+    steps.append(("forecast", not failed, f"{len(days) - len(failed)} of {len(days)} issue days, {days[0]} to {days[-1]} "
+                  f"({time.monotonic() - t:.0f} s)" + (f"; failed: {failed}" if failed else "")))
+
+    forecasts, records = live_forecast.load_stored(out_dir)
+    scores = live_score.score(forecasts, records, inp.gen)
+    scores.to_parquet(out_dir / "scores.parquet", index=False)
+    n_scored = int((scores["status"] == "scored").sum())
+    no_fc = int((scores["status"] == "no forecast").sum())
+    steps.append(("score", no_fc == 0, f"{n_scored} site-model-days scored, {no_fc} site-days without a forecast"))
+
+    intro = (f"Proxy live test: the 09:00 forecast replayed for {len(days)} past issue days with the inputs known at the cut-off "
+             f"(generation published {live_forecast.PUBLICATION_LAG.total_seconds() / 60:.0f} min after each interval, assumed). "
+             "These days are in the 2026 test year: use the scores to check the pipeline, not to choose models.")
+    page = live_report.render(forecasts, records, scores, live_score.actuals(inp.gen), "Renewable Forecast Live: replay", intro, steps)
+    path = out_dir / "report.html"
+    path.write_text(page, encoding="utf-8")
+    return path
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--days", type=int, default=DAYS)
+    p.add_argument("--end", type=date.fromisoformat, default=None, help="last issue day (default: the latest with a complete delivery day)")
+    p.add_argument("--update", action="store_true", help="run rfl.rebuild first (downloads new data, rebuilds data/benchmark)")
+    p.add_argument("--retrain", action="store_true", help="train LightGBM again from data/benchmark")
+    p.add_argument("--open", action="store_true", help="open the report in the browser")
+    args = p.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
+    if args.update:
+        try:
+            rebuild.run(rebuild.Options())
+        except rebuild.RebuildError as e:
+            log.error("update stopped: %s", e)
+            return 1
+    path = run(args.days, args.end, retrain=args.retrain)
+    print(f"report: {path.resolve()}")
+    if args.open:
+        webbrowser.open(path.resolve().as_uri())
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
