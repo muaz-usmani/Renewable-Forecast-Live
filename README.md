@@ -247,7 +247,7 @@ weather variables).
 | `ingest/capacity.py` | Daily capacity series per area and technology, the as-known rule, the SMARD comparison (3.2) |
 | `ingest/smard_capacity.py` | SMARD's yearly capacity values, the cross-check (3.2) |
 | `checks.py` | Checks on every input (schema, grid, duplicates, missing values, physical ranges, output above capacity, flat lines, solar at night, freshness, capacity jumps), and the inventory per input, area and year. Plain pandas rather than pandera: most checks compare across time or sources, which schemas do not express. |
-| `build.py` | Standard tables to `data/benchmark` in `rfb`'s format |
+| `build.py` | Runs the checks, then writes `data/benchmark` in `rfb`'s format: sites are area × technology (e.g. `TenneT_solar`), target divided by that day's capacity, area weather interpolated to the middle of each 15-min interval (radiation and gusts at the middle of their hour), wind directions as sine and cosine |
 | `live/forecast.py` | One daily run: cut-off at 09:00, build the forecast inputs, run all registered models, store |
 | `live/score.py` | Score the forecasts whose day has been published; rolling metrics |
 | `registry.py` | Models with version, data version, code commit, validation scores and status (live, shadow, retired) |
@@ -281,6 +281,10 @@ Each phase ends with something that runs and is tested. Rough time assumes part-
   Done 2026-12-16: `python -m rfl.checks` gives 0 errors and 5 warnings on 2024-01-01 to 2026-12-15 (one
   solar value at night of 1.3 % of capacity, 8 missing wind steps, one 13-step flat wind run, the filled weather hours).
 - `build.py` writes `data/benchmark`; `rfb`'s `load_benchmark` and `iter_batches` read it unchanged.
+  Done 2026-12-16: `python -m rfl.build` (25 s) builds 8 sites from 2024-01-21 (solar) and 2024-02-18
+  (wind; hub-height wind starts later) to the last complete day. Per site 336, 363 and 346 scored
+  forecasts in 2024, 2025 and 2026 so far (solar). `rfb`'s persistence, evaluation, batches and
+  LightGBM run on it unchanged; one change to the copied code, a capacity per row (`UPSTREAM.md`).
 - Measure how late SMARD publishes: at 09:00, which is the latest 15-min value available? If the
   08:45 value is usually missing, the context ends earlier. Same decision as `rfb` protocol 2.5.
 

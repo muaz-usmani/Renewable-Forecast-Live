@@ -140,15 +140,29 @@ def add_calendar(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def build_series(df: pd.DataFrame, meta: dict) -> pd.DataFrame:
+    """Series rows from the source rows.
+
+    Capacity: an installed_capacity_kw column in df (one value per row, for capacity that
+    changes over time) or, without it, one constant per site from the metadata.
+    """
     sites = {s["site"]: s for s in meta["sites"]}
-    missing = [s for s, info in sites.items() if "installed_capacity_kw" not in info]
-    if missing:
-        raise ValueError(f"installed_capacity_kw missing in metadata for: {missing}")
+    per_row = "installed_capacity_kw" in df.columns
+    if per_row:
+        bad = df["installed_capacity_kw"].isna() | (df["installed_capacity_kw"] <= 0)
+        if bad.any():
+            raise ValueError(f"installed_capacity_kw missing or not positive in {int(bad.sum())} rows")
+    else:
+        missing = [s for s, info in sites.items() if "installed_capacity_kw" not in info]
+        if missing:
+            raise ValueError(f"installed_capacity_kw missing in metadata for: {missing}")
 
     df = plain_dtypes(df.sort_values(["site", "time"], kind="stable").reset_index(drop=True))
     df["date"] = pd.to_datetime(df["date"]).dt.date
-    capacity = {s: float(info["installed_capacity_kw"]) for s, info in sites.items()}
-    df["installed_capacity_kw"] = df["site"].map(capacity).astype("float64")
+    if per_row:
+        df["installed_capacity_kw"] = df["installed_capacity_kw"].astype("float64")
+    else:
+        capacity = {s: float(info["installed_capacity_kw"]) for s, info in sites.items()}
+        df["installed_capacity_kw"] = df["site"].map(capacity).astype("float64")
     df["target"] = (df["target_kw"] / df["installed_capacity_kw"]).astype("float64")
 
     df["time_utc"] = to_utc(df["time"])

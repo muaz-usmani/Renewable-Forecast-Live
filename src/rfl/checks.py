@@ -297,16 +297,24 @@ def inventory(gen: pd.DataFrame, points: pd.DataFrame, cap: pd.DataFrame, start:
 # ---------------------------------------------------------------- run
 
 
+def check_all(gen: pd.DataFrame, points: pd.DataFrame, cap: pd.DataFrame, start: pd.Timestamp, end: pd.Timestamp,
+              series: Iterable[str] = SERIES) -> list[Issue]:
+    """Every check on [start, end); generation is checked only if capacity passes (it needs every day)."""
+    series = tuple(series)
+    issues = check_capacity(cap, start, end, series)
+    if not errors(issues):
+        issues += check_generation(gen, cap, start, end, series)
+    issues += check_weather(points, max(start, WEATHER_FROM), end)
+    return issues
+
+
 def run(start: pd.Timestamp, end: pd.Timestamp) -> tuple[list[Issue], pd.DataFrame]:
-    """Load every input from data/ and check [start, end)."""
+    """Load every input from data/ and check [start, end); also the inventory if capacity passes."""
     gen = smard.load(series=SERIES)
     points = openmeteo.load()
     cap = capacity.load()
-    issues = check_capacity(cap, start, end)
-    capacity_ok = not errors(issues)  # generation checks and the inventory need capacity for every day
-    if capacity_ok:
-        issues += check_generation(gen, cap, start, end)
-    issues += check_weather(points, max(start, WEATHER_FROM), end)
+    issues = check_all(gen, points, cap, start, end)
+    capacity_ok = not any(i.source == "capacity" and i.severity == "error" for i in issues)
     return issues, inventory(gen, points, cap, start, end) if capacity_ok else pd.DataFrame()
 
 

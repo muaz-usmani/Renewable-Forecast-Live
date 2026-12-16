@@ -25,6 +25,10 @@ Made while copying, so the code runs on its own here:
 - **Report.** The LSTM entry was removed from `report.MODELS`.
 - **Lint and types.** Imports sorted (ruff), `zip(..., strict=True)` in `lgbm.fit`, type annotations
   so mypy passes. No change in behaviour.
+- **Capacity per row.** `dataset.build_series` uses an `installed_capacity_kw` column of the source
+  rows when there is one (capacity that changes over time, README 3.2); without it, one constant
+  per site from the metadata as before. `rfl.build` writes the source rows in `rfb`'s format and
+  then calls `build_series` and `build_forecasts` unchanged otherwise.
 
 ## Still to adapt (later phases)
 
@@ -33,9 +37,8 @@ Made while copying, so the code runs on its own here:
 - `report.py`: site aliases off (the grid areas are public), the note that the weather inputs are
   short-range forecasts replaced (here they are forecasts as issued), live scores as a third section
   (README 4.2).
-- `dataset.load_source`, `check_source` and `build_series` read `rfb`'s source format; phase 1
-  replaces them with a builder for SMARD and Open-Meteo, and the target is divided by capacity over
-  time (README 3.2).
+- `dataset.load_source`, `check_source`, `build` and `main` still read `rfb`'s source files; this
+  project builds with `rfl.build` instead and does not use them.
 
 ## Taking later upstream changes
 
