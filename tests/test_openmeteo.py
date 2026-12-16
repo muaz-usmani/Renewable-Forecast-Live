@@ -17,13 +17,13 @@ P2 = areas.Point("b", 51.0, 12.0)
 NOW = datetime(2024, 3, 10, 6, tzinfo=UTC)
 
 
-def payload(start, end, value=1.0, overrides=None, **top):
+def payload(start, end, value=1.0, overrides=None, offset=om.OFFSET, **top):
     """A Previous Runs response for start..end (days, inclusive) with every variable set to `value`."""
     n = 24 * ((end - start).days + 1)
     t0 = int(datetime(start.year, start.month, start.day, tzinfo=UTC).timestamp())
     hourly = {"time": [t0 + 3600 * i for i in range(n)]}
     for v in om.VARIABLES:
-        hourly[f"{v}_{om.OFFSET}"] = (overrides or {}).get(v, [value] * n)
+        hourly[f"{v}_{offset}"] = (overrides or {}).get(v, [value] * n)
     return json.dumps({"utc_offset_seconds": 0, "hourly": hourly, **top}).encode()
 
 
@@ -185,6 +185,70 @@ def test_load_point_takes_latest_non_missing_value_per_variable(tmp_path):
     assert (df["temperature_2m"] == 2.0).all() and (df["cloud_cover"] == 1.0).all()
     then = om.load_point(store, "50Hertz", "a", as_of=first + timedelta(hours=1))
     assert (then["temperature_2m"] == 1.0).all()
+
+
+# ---------------------------------------------------------------- the previous_day3 fallback
+
+
+def test_fallback_url_and_store_are_separate(tmp_path):
+    q = parse_qs(urlsplit(om.request_url(P1, date(2026, 4, 7), date(2026, 4, 11), offset=om.FALLBACK)).query)
+    assert q["hourly"][0].split(",")[0] == "shortwave_radiation_previous_day3"
+    main, fb = om.RawStore(tmp_path), om.RawStore(tmp_path, om.FALLBACK)
+    d = date(2026, 4, 7)
+    main.save("50Hertz", "a", d, d, payload(d, d), NOW)
+    fb.save("50Hertz", "a", d, d, payload(d, d, offset=om.FALLBACK), NOW)
+    assert fb.dir("50Hertz", "a") == tmp_path / "icon_eu_previous_day3" / "50Hertz" / "a"
+    assert len(main.files()) == 1 and len(fb.files()) == 1 and main.log_path == fb.log_path
+
+
+def hours_frame(n, gaps=None, lead=0, point="a"):
+    """One point's hourly values; gaps: {variable: [hour index, ...]} set to NaN; the first `lead` hours empty."""
+    t = pd.date_range("2026-04-06", periods=n, freq="h", tz="UTC")
+    df = pd.DataFrame({"area": "50Hertz", "point": point, "time_utc": t, **{v: 1.0 for v in om.VARIABLES}})
+    for v, idx in (gaps or {}).items():
+        df.loc[idx, v] = np.nan
+    df.loc[: lead - 1, "wind_speed_120m"] = np.nan
+    return df
+
+
+def test_missing_days_only_between_first_and_last_value():
+    df = hours_frame(24 * 7, gaps={"cloud_cover": [30, 31], "direct_radiation": [100]}, lead=20)
+    assert om.missing_days(df) == {("50Hertz", "a"): [date(2026, 4, 7), date(2026, 4, 10)]}
+    assert om.missing_days(hours_frame(48, lead=20)) == {}
+
+
+def test_day_ranges_join_and_cut_at_month_end():
+    days = [date(2026, 4, 7), date(2026, 4, 8), date(2026, 4, 10), date(2026, 4, 30), date(2026, 5, 1)]
+    assert om.day_ranges(days) == [(date(2026, 4, 7), date(2026, 4, 8)), (date(2026, 4, 10), date(2026, 4, 10)),
+                                   (date(2026, 4, 30), date(2026, 4, 30)), (date(2026, 5, 1), date(2026, 5, 1))]
+
+
+def test_fill_downloads_the_fallback_for_missing_days(tmp_path):
+    a, b = date(2026, 4, 7), date(2026, 4, 8)
+    p = next(pt for area, pt in areas.all_points() if area == "50Hertz")
+    url = om.request_url(p, a, b, offset=om.FALLBACK)
+    c, _ = client({url: ok(payload(a, b, offset=om.FALLBACK))})
+    store = om.RawStore(tmp_path, om.FALLBACK)
+    report = om.fill(c, store, {("50Hertz", p.name): [a, b]}, now=lambda: NOW.replace(year=2026, month=5))
+    assert len(report.downloaded) == 1 and report.downloaded[0].parent == store.dir("50Hertz", p.name)
+    assert c.session.calls == [url]
+    report = om.fill(c, store, {("50Hertz", p.name): [a, b]}, now=lambda: NOW.replace(year=2026, month=5))
+    assert report.skipped == 1 and not report.downloaded  # final copy stored
+
+
+def test_load_point_takes_a_whole_hour_from_the_fallback(tmp_path):
+    main, fb = om.RawStore(tmp_path), om.RawStore(tmp_path, om.FALLBACK)
+    d = date(2026, 4, 7)
+    gap = [None] * 24
+    gap[0:13] = [5.0] * 13  # main lacks shortwave and diffuse from 13:00
+    main.save("50Hertz", "a", d, d, payload(d, d, 1.0, overrides={"shortwave_radiation": gap, "diffuse_radiation": gap}), NOW)
+    incomplete = [3.0] * 23 + [None]  # the fallback lacks direct radiation at 23:00
+    fb.save("50Hertz", "a", d, d, payload(d, d, 3.0, offset=om.FALLBACK, overrides={"direct_radiation": incomplete}), NOW)
+    df = om.load_point(main, "50Hertz", "a", fallback=fb).set_index(pd.RangeIndex(24))
+    assert not df.loc[:12, "filled"].any() and (df.loc[:12, "direct_radiation"] == 1.0).all()
+    assert df.loc[13:22, "filled"].all() and (df.loc[13:22, list(om.VARIABLES)] == 3.0).all().all()  # whole hour, one run
+    assert not df.loc[23, "filled"] and np.isnan(df.loc[23, "shortwave_radiation"])  # fallback incomplete: left as it was
+    assert not om.load_point(main, "50Hertz", "a")["filled"].any()
 
 
 def test_area_weather_mean_spread_and_circular_direction():

@@ -122,7 +122,7 @@ uses the forecasts that were actually available at 09:00.
 |---|---|
 | Model | DWD **ICON-EU** (`icon_eu`, about 7 km). ICON-D2 does not reach 48 hours ahead, which `_previous_day2` needs. DWD data is CC BY. |
 | Backtest and live | Open-Meteo **Previous Runs API** (`previous-runs-api.open-meteo.com`), `_previous_day2` variables only: the latest run that started at least 48 hours before the valid time. The live job uses the same API, so training and serving read the same definition. |
-| Coverage | Checked 2026-12-15: from 2024-01-20 12:00 UTC; wind at 80 m and 120 m from 2024-02-17 12:00 UTC. Full backfill of all 64 points (2,304 files, 6,430 weighted calls, about 2 h): one hole in the archive, the same at every point. From 2026-04-07 13:00 to 2026-04-11 11:00 UTC (95 h), `_previous_day2` is null for shortwave and diffuse radiation, cloud cover, wind speed and direction at 120 m, and gusts. `_previous_day3` has these values. It comes from an older run, so it is still leak-free, and checks.py will use it to fill the hole. |
+| Coverage | Checked 2026-12-15: from 2024-01-20 12:00 UTC; wind at 80 m and 120 m from 2024-02-17 12:00 UTC. Full backfill of all 64 points (2,304 files, 6,430 weighted calls, about 2 h): one hole in the archive, the same at every point. From 2026-04-07 13:00 to 2026-04-11 11:00 UTC (95 h), `_previous_day2` is null for shortwave and diffuse radiation, cloud cover, wind speed and direction at 120 m, and gusts. `_previous_day3` has these values. It comes from an older run, so it is still leak-free. `python -m rfl.ingest.openmeteo fill` downloads it for such days (64 requests, 83 calls); an hour that lacks any variable is taken whole from the older run, so one hour never mixes two runs (checked: shortwave = direct + diffuse only holds within a run). 6,080 point-hours are filled this way. |
 | Resolution | Hourly, UTC. Radiation is the mean over the preceding hour, other variables are instantaneous. Interpolated to 15 min in the dataset build (as in `rfb`, `zeroshot/batch.fill_gaps`). |
 | Terms | Free for non-commercial use; data CC BY 4.0 with a "Weather data by Open-Meteo.com" link; under 10,000 calls a day ([docs/terms.md](docs/terms.md)). |
 | Client | `python -m rfl.ingest.openmeteo sync --start 2024-01-01`; one request per point and month, raw responses in `data/raw/openmeteo/`, every request logged with its weight; stays under 500 calls a minute, 4,000 an hour and 9,000 a day. |
@@ -246,7 +246,7 @@ weather variables).
 | `ingest/mastr.py` | Marktstammdatenregister export: download, parse, area of each unit (3.2) |
 | `ingest/capacity.py` | Daily capacity series per area and technology, the as-known rule, the SMARD comparison (3.2) |
 | `ingest/smard_capacity.py` | SMARD's yearly capacity values, the cross-check (3.2) |
-| `checks.py` | Schema and range checks on every input (pandera): missing values, units, freshness, duplicates |
+| `checks.py` | Checks on every input (schema, grid, duplicates, missing values, physical ranges, output above capacity, flat lines, solar at night, freshness, capacity jumps), and the inventory per input, area and year. Plain pandas rather than pandera: most checks compare across time or sources, which schemas do not express. |
 | `build.py` | Standard tables to `data/benchmark` in `rfb`'s format |
 | `live/forecast.py` | One daily run: cut-off at 09:00, build the forecast inputs, run all registered models, store |
 | `live/score.py` | Score the forecasts whose day has been published; rolling metrics |
@@ -278,6 +278,8 @@ Each phase ends with something that runs and is tested. Rough time assumes part-
   (3.3) and write a test for it.
 - Capacity series (3.2). Done 2026-12-16: Marktstammdatenregister, daily, checked against SMARD.
 - Checks (`checks.py`); a coverage report per area and year, like `rfb`'s site inventory (protocol 1.8).
+  Done 2026-12-16: `python -m rfl.checks` gives 0 errors and 5 warnings on 2024-01-01 to 2026-12-15 (one
+  solar value at night of 1.3 % of capacity, 8 missing wind steps, one 13-step flat wind run, the filled weather hours).
 - `build.py` writes `data/benchmark`; `rfb`'s `load_benchmark` and `iter_batches` read it unchanged.
 - Measure how late SMARD publishes: at 09:00, which is the latest 15-min value available? If the
   08:45 value is usually missing, the context ends earlier. Same decision as `rfb` protocol 2.5.

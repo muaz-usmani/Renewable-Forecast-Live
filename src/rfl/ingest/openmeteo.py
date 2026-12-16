@@ -7,7 +7,10 @@ same definition. ICON-EU, because ICON-D2 does not reach 48 hours ahead.
 
 Archive coverage of ICON-EU `_previous_day2` (checked 2026-12-15): from 2024-01-20 12:00 UTC;
 wind at 80 m and 120 m from 2024-02-17 12:00 UTC. Not archived as `_previous_day2`: low,
-mid and high cloud cover, snow depth (so not used).
+mid and high cloud cover, snow depth (so not used). One hole after that, at every point:
+2026-04-07 13:00 to 2026-04-11 11:00 UTC, six variables. `fill` downloads `_previous_day3`
+for such days (from an older run, so also before the cut-off) into icon_eu_previous_day3/,
+and load() takes an hour from it, whole, only where `_previous_day2` lacks a value.
 
 Values are hourly, times in UTC. Radiation is the mean over the preceding hour; the
 other variables are instantaneous. Licence: CC BY 4.0, "Weather data by Open-Meteo.com".
@@ -24,6 +27,7 @@ the sync stops and the next run carries on.
 
 Usage:
     python -m rfl.ingest.openmeteo sync --start 2024-01-01 --end 2026-12-15
+    python -m rfl.ingest.openmeteo fill          # previous_day3 where previous_day2 is missing
     python -m rfl.ingest.openmeteo coverage
 """
 
@@ -52,6 +56,7 @@ log = logging.getLogger(__name__)
 BASE_URL = "https://previous-runs-api.open-meteo.com/v1/forecast"
 MODEL = "icon_eu"
 OFFSET = "previous_day2"
+FALLBACK = "previous_day3"  # fills hours the archive lacks at OFFSET; an older run, so still before the cut-off
 
 # variable -> technologies it is a feature for (the rfb metadata.json format: "pv", "wind")
 VARIABLES: dict[str, tuple[str, ...]] = {
@@ -93,11 +98,11 @@ class BudgetExhausted(RuntimeError):
 # ---------------------------------------------------------------- requests
 
 
-def request_url(point: Point, start: date, end: date, variables: Iterable[str] = VARIABLES) -> str:
+def request_url(point: Point, start: date, end: date, variables: Iterable[str] = VARIABLES, offset: str = OFFSET) -> str:
     params = {
         "latitude": f"{point.lat:.4f}",
         "longitude": f"{point.lon:.4f}",
-        "hourly": ",".join(f"{v}_{OFFSET}" for v in variables),
+        "hourly": ",".join(f"{v}_{offset}" for v in variables),
         "models": MODEL,
         "start_date": start.isoformat(),
         "end_date": end.isoformat(),
@@ -124,7 +129,7 @@ def months(start: date, end: date) -> list[tuple[date, date]]:
     return out
 
 
-def parse(payload: bytes, start: date, end: date, variables: Iterable[str] = VARIABLES) -> pd.DataFrame:
+def parse(payload: bytes, start: date, end: date, variables: Iterable[str] = VARIABLES, offset: str = OFFSET) -> pd.DataFrame:
     """time_utc plus one column per variable (suffix removed); None becomes NaN."""
     what = f"{start}..{end}"
     try:
@@ -145,11 +150,11 @@ def parse(payload: bytes, start: date, end: date, variables: Iterable[str] = VAR
         raise OpenMeteoError(f"{what}: times are not every hour from {start} 00:00 to {end} 23:00 UTC")
     cols: dict[str, Any] = {"time_utc": pd.to_datetime(t, unit="s", utc=True)}
     for v in variables:
-        values = hourly.get(f"{v}_{OFFSET}")
+        values = hourly.get(f"{v}_{offset}")
         if not isinstance(values, list) or len(values) != len(t):
-            raise OpenMeteoError(f"{what}: {v}_{OFFSET} missing or of the wrong length")
+            raise OpenMeteoError(f"{what}: {v}_{offset} missing or of the wrong length")
         if any(x is not None and (not isinstance(x, int | float) or isinstance(x, bool)) for x in values):
-            raise OpenMeteoError(f"{what}: {v}_{OFFSET} has non-numeric values")
+            raise OpenMeteoError(f"{what}: {v}_{offset} has non-numeric values")
         cols[v] = pd.array(values, dtype="Float64").to_numpy(dtype="float64", na_value=np.nan)
     return pd.DataFrame(cols)
 
@@ -213,12 +218,14 @@ class StoredFile:
 class RawStore:
     """Append-only store of responses, plus the request log the budget is restored from."""
 
-    def __init__(self, root: Path | str = RAW_DIR):
+    def __init__(self, root: Path | str = RAW_DIR, offset: str = OFFSET):
         self.root = Path(root)
-        self.log_path = self.root / "requests.jsonl"
+        self.offset = offset
+        self.sub = MODEL if offset == OFFSET else f"{MODEL}_{offset}"  # icon_eu/ or e.g. icon_eu_previous_day3/
+        self.log_path = self.root / "requests.jsonl"  # one log for every offset: one budget
 
     def dir(self, area: str, point: str) -> Path:
-        return self.root / MODEL / area / point
+        return self.root / self.sub / area / point
 
     def save(self, area: str, point: str, start: date, end: date, payload: bytes, downloaded: datetime) -> Path:
         path = self.dir(area, point) / f"{start}_{end}_{stamp(downloaded)}.json"
@@ -247,7 +254,7 @@ class RawStore:
 
     def files(self, area: str | None = None, point: str | None = None) -> list[StoredFile]:
         out = []
-        for path in sorted(self.root.glob(f"{MODEL}/{area or '*'}/{point or '*'}/*.json")):
+        for path in sorted(self.root.glob(f"{self.sub}/{area or '*'}/{point or '*'}/*.json")):
             m = FILE.match(path.name)
             if m:
                 out.append(StoredFile(path.parent.parent.name, path.parent.name, date.fromisoformat(m["start"]),
@@ -312,40 +319,131 @@ def sync(
     return report
 
 
+def missing_days(points: pd.DataFrame) -> dict[tuple[str, str], list[date]]:
+    """Per (area, point): the UTC days with an hour that lacks a variable between its first and last value."""
+    out: dict[tuple[str, str], list[date]] = {}
+    for (area, point), g in points.groupby(["area", "point"], sort=True):
+        g = g.set_index("time_utc").sort_index()
+        hours = pd.date_range(g.index.min(), g.index.max(), freq="h")
+        g = g.reindex(hours)
+        days: set[date] = set()
+        for v in VARIABLES:
+            have = g[v].notna()
+            if not have.any():
+                continue
+            inside = g.index[(g.index >= have.idxmax()) & (g.index <= have[::-1].idxmax()) & ~have]
+            days.update(t.date() for t in inside)
+        if days:
+            out[(area, point)] = sorted(days)
+    return out
+
+
+def day_ranges(days: Iterable[date]) -> list[tuple[date, date]]:
+    """Consecutive days joined into (first, last) ranges, then cut at month ends."""
+    ranges: list[list[date]] = []
+    for d in sorted(set(days)):
+        if ranges and d == ranges[-1][1] + timedelta(days=1):
+            ranges[-1][1] = d
+        else:
+            ranges.append([d, d])
+    return [m for a, b in ranges for m in months(a, b)]
+
+
+def fill(
+    client: Client,
+    store: RawStore,
+    missing: dict[tuple[str, str], list[date]],
+    budget: Budget | None = None,
+    now: Callable[[], datetime] = lambda: datetime.now(UTC),
+) -> SyncReport:
+    """Download the FALLBACK offset for the given days of each point (store: a RawStore for that offset)."""
+    t0 = now()
+    budget = budget or Budget(history=store.history(t0 - timedelta(days=1)))
+    report = SyncReport()
+    by_name = {(a, p.name): p for a, p in all_points()}
+    for (area, name), days in sorted(missing.items()):
+        stored = store.files(area, name)
+        for s, e in day_ranges(days):
+            if is_final((s, e), stored):
+                report.skipped += 1
+                continue
+            w = weight(s, e)
+            try:
+                budget.acquire(w)
+            except BudgetExhausted as err:
+                report.stopped = str(err)
+                return report
+            url = request_url(by_name[(area, name)], s, e, offset=store.offset)
+            t = now()
+            payload = client.get(url)
+            parse(payload, s, e, offset=store.offset)
+            path = store.save(area, name, s, e, payload, t)
+            store.log_request(url, w, t, path)
+            report.downloaded.append(path)
+            report.calls += w
+    return report
+
+
 # ---------------------------------------------------------------- load
 
 
-def load_point(store: RawStore, area: str, point: str, as_of: datetime | None = None) -> pd.DataFrame:
-    """Hourly values of one point: per variable, the latest download (up to as_of) that has one."""
+def _latest(store: RawStore, area: str, point: str, as_of: datetime | None) -> pd.DataFrame:
+    """Per hour and variable, the latest download (up to as_of) that has a value; indexed by time_utc."""
     frames = []
     for f in store.files(area, point):
         if as_of is not None and f.downloaded > as_of:
             continue
-        frames.append(parse(f.path.read_bytes(), f.start, f.end).assign(downloaded_utc=f.downloaded))
+        frames.append(parse(f.path.read_bytes(), f.start, f.end, offset=store.offset).assign(downloaded_utc=f.downloaded))
     if not frames:
-        return pd.DataFrame(columns=["time_utc", *VARIABLES])
+        return pd.DataFrame(columns=list(VARIABLES), index=pd.DatetimeIndex([], tz=UTC, name="time_utc"))
     df = pd.concat(frames, ignore_index=True).sort_values("downloaded_utc", kind="stable")
-    out = df.groupby("time_utc", sort=True)[list(VARIABLES)].last()  # last() skips NaN: latest non-missing value
-    return out.dropna(how="all").reset_index()
+    return df.groupby("time_utc", sort=True)[list(VARIABLES)].last()  # last() skips NaN: latest non-missing value
+
+
+def load_point(store: RawStore, area: str, point: str, as_of: datetime | None = None,
+               fallback: RawStore | None = None) -> pd.DataFrame:
+    """Hourly values of one point: per variable, the latest download (up to as_of) that has one.
+
+    With a fallback store (FALLBACK offset): an hour that lacks any variable at the main offset
+    is taken whole from the fallback, if the fallback has every variable for it, so that one
+    hour never mixes two forecast runs (shortwave = direct + diffuse holds only within a run).
+    'filled' is True for those hours.
+    """
+    out = _latest(store, area, point, as_of)
+    filled = pd.Series(False, index=out.index)
+    if fallback is not None:
+        fb = _latest(fallback, area, point, as_of)
+        if not fb.empty:
+            out = out.reindex(out.index.union(fb.index))
+            fb = fb.reindex(out.index)
+            take = out.isna().any(axis=1) & fb.notna().all(axis=1)
+            out.loc[take] = fb.loc[take]
+            filled = take
+    out = out.dropna(how="all")
+    out["filled"] = filled.reindex(out.index, fill_value=False).astype(bool)
+    return out.rename_axis("time_utc").reset_index()
 
 
 def load(
     root: Path | str = RAW_DIR,
     areas: Iterable[str] | None = None,
     as_of: datetime | None = None,
+    use_fallback: bool = True,
 ) -> pd.DataFrame:
-    """One row per area, point and hour with any value."""
+    """One row per area, point and hour with any value; FALLBACK values fill gaps unless use_fallback is False."""
     store = RawStore(root)
+    fallback = RawStore(root, FALLBACK) if use_fallback else None
     wanted = set(areas) if areas is not None else set(AREAS)
+    columns = ["area", "point", "time_utc", *VARIABLES, "filled"]
     frames = []
     for area, p in all_points():
         if area in wanted:
-            df = load_point(store, area, p.name, as_of)
+            df = load_point(store, area, p.name, as_of, fallback)
             if not df.empty:
                 frames.append(df.assign(area=area, point=p.name))
     if not frames:
-        return pd.DataFrame(columns=["area", "point", "time_utc", *VARIABLES])
-    return pd.concat(frames, ignore_index=True)[["area", "point", "time_utc", *VARIABLES]]
+        return pd.DataFrame(columns=columns)
+    return pd.concat(frames, ignore_index=True)[columns]
 
 
 def area_weather(points: pd.DataFrame) -> pd.DataFrame:
@@ -398,6 +496,9 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--end", type=date.fromisoformat, default=None, help="last day (default: today + 2 days)")
     s.add_argument("--areas", nargs="+", choices=sorted(AREAS), default=sorted(AREAS))
     s.add_argument("--pause", type=float, default=PAUSE_S, help="seconds between requests")
+    f = sub.add_parser("fill", help=f"download {FALLBACK} for the days {OFFSET} lacks")
+    f.add_argument("--areas", nargs="+", choices=sorted(AREAS), default=sorted(AREAS))
+    f.add_argument("--pause", type=float, default=PAUSE_S, help="seconds between requests")
     sub.add_parser("coverage", help="first hour and missing hours per area and variable")
     args = p.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
@@ -410,6 +511,13 @@ def main(argv: list[str] | None = None) -> None:
         report = sync(client, RawStore(args.raw), points, args.start, end)
         log.info("done: %d files downloaded (%.0f calls), %d final months skipped, %.0f s%s", len(report.downloaded),
                  report.calls, report.skipped, time.monotonic() - t, f"; stopped: {report.stopped}" if report.stopped else "")
+    elif args.command == "fill":
+        client = Client(USER_AGENT, pause_s=args.pause)
+        missing = missing_days(load(args.raw, args.areas, use_fallback=False))
+        log.info("%d points lack %s values on %d days in all", len(missing), OFFSET, sum(len(d) for d in missing.values()))
+        report = fill(client, RawStore(args.raw, FALLBACK), missing)
+        log.info("done: %d files downloaded (%.0f calls), %d skipped%s", len(report.downloaded), report.calls, report.skipped,
+                 f"; stopped: {report.stopped}" if report.stopped else "")
     else:
         with pd.option_context("display.width", 200, "display.max_rows", 500):
             print(coverage(load(args.raw)).to_string(index=False))
