@@ -208,8 +208,11 @@ def _sha256(path: Path) -> str:
 
 
 def build_tables(gen: pd.DataFrame, points: pd.DataFrame, cap: pd.DataFrame, end: date | None = None,
-                 series: tuple[str, ...] = SERIES) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, Any]]:
-    """series, forecasts and the metadata (without file hashes) from loaded inputs."""
+                 series: tuple[str, ...] = SERIES, inputs: dict[str, Any] | None = None) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, Any]]:
+    """series, forecasts and the metadata (without file hashes) from loaded inputs; reads nothing from disk.
+
+    inputs: extra facts about the inputs for the metadata, e.g. which capacity export was used.
+    """
     first = {s: first_weather_day(points, s) for s in series}
     last_day = last_complete_day(gen, series)
     if end is not None:
@@ -251,7 +254,7 @@ def build_tables(gen: pd.DataFrame, points: pd.DataFrame, cap: pd.DataFrame, end
         "inputs": {
             "generation_last_download_utc": str(gen["downloaded_utc"].max()) if "downloaded_utc" in gen else None,
             "weather_point_hours_filled": int(points["filled"].sum()) if "filled" in points else 0,
-            "capacity_export": capacity.path().parent.name,
+            **(inputs or {}),
         },
         "checks": checks.table(issues).astype({"count": int}).to_dict(orient="records"),
         "credits": CREDITS,
@@ -262,7 +265,8 @@ def build_tables(gen: pd.DataFrame, points: pd.DataFrame, cap: pd.DataFrame, end
 
 def build(out_dir: Path = OUT_DIR, end: date | None = None) -> dict[str, Any]:
     """Load every input from data/, build and write the three files; returns the metadata."""
-    series_df, forecasts, meta = build_tables(smard.load(series=SERIES), openmeteo.load(), capacity.load(), end)
+    series_df, forecasts, meta = build_tables(smard.load(series=SERIES), openmeteo.load(), capacity.load(), end,
+                                              inputs={"capacity_export": capacity.path().parent.name})
     out_dir.mkdir(parents=True, exist_ok=True)
     series_df.to_parquet(out_dir / "series.parquet", index=False)
     forecasts.to_parquet(out_dir / "forecasts.parquet", index=False)
