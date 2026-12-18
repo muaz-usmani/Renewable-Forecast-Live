@@ -1,0 +1,187 @@
+{
+  "issue_day": "2026-12-05",
+  "delivery_day": "2026-12-06",
+  "mode": "backfill",
+  "cutoff_utc": "2026-12-05 08:00:00+00:00",
+  "created_utc": "2026-12-18T12:20:06+00:00",
+  "code_commit": "0056ed9",
+  "inputs": {
+    "generation_last_download_utc": "2026-12-18 12:18:14+00:00",
+    "capacity_export": "20261218",
+    "weather_point_hours_filled": 0,
+    "available": {
+      "generation": true,
+      "weather": true
+    },
+    "latest_generation_used_utc": "2026-12-05 07:15:00+00:00",
+    "publication_lag_minutes": 30.0
+  },
+  "checks": [],
+  "sites": [
+    {
+      "site": "50Hertz_solar",
+      "live_model": "chronos2_ft",
+      "fallback_level": 0,
+      "models": [
+        "chronos2_ft",
+        "lightgbm",
+        "chronos2",
+        "persistence"
+      ]
+    },
+    {
+      "site": "50Hertz_wind_onshore",
+      "live_model": "lightgbm",
+      "fallback_level": 0,
+      "models": [
+        "lightgbm",
+        "chronos2_ft",
+        "chronos2",
+        "persistence"
+      ]
+    },
+    {
+      "site": "Amprion_solar",
+      "live_model": "chronos2_ft",
+      "fallback_level": 0,
+      "models": [
+        "chronos2_ft",
+        "lightgbm",
+        "chronos2",
+        "persistence"
+      ]
+    },
+    {
+      "site": "Amprion_wind_onshore",
+      "live_model": "lightgbm",
+      "fallback_level": 0,
+      "models": [
+        "lightgbm",
+        "chronos2_ft",
+        "chronos2",
+        "persistence"
+      ]
+    },
+    {
+      "site": "TenneT_solar",
+      "live_model": "chronos2_ft",
+      "fallback_level": 0,
+      "models": [
+        "chronos2_ft",
+        "lightgbm",
+        "chronos2",
+        "persistence"
+      ]
+    },
+    {
+      "site": "TenneT_wind_onshore",
+      "live_model": "lightgbm",
+      "fallback_level": 0,
+      "models": [
+        "lightgbm",
+        "chronos2_ft",
+        "chronos2",
+        "persistence"
+      ]
+    },
+    {
+      "site": "TransnetBW_solar",
+      "live_model": "chronos2_ft",
+      "fallback_level": 0,
+      "models": [
+        "chronos2_ft",
+        "lightgbm",
+        "chronos2",
+        "persistence"
+      ]
+    },
+    {
+      "site": "TransnetBW_wind_onshore",
+      "live_model": "lightgbm",
+      "fallback_level": 0,
+      "models": [
+        "lightgbm",
+        "chronos2_ft",
+        "chronos2",
+        "persistence"
+      ]
+    }
+  ],
+  "models": {
+    "pv": [
+      {
+        "name": "chronos2_ft",
+        "version": "lora-b302374c8bf0",
+        "role": "live",
+        "checkpoint": "amazon/chronos-2",
+        "adapter": "hf://immuaz/rfl-chronos2-lora/solar.pt@5859bd7c46aa8f8987ac07efaea136d6076d5f7e",
+        "device": "cpu"
+      },
+      {
+        "name": "lightgbm",
+        "version": "1a14ba8ba742",
+        "role": "baseline",
+        "trained_on": "2024\u20132025"
+      },
+      {
+        "name": "chronos2",
+        "version": "zero-shot, chronos-forecasting 3.0.0",
+        "role": "baseline",
+        "checkpoint": "amazon/chronos-2",
+        "adapter": null,
+        "device": "cpu"
+      },
+      {
+        "name": "persistence",
+        "version": "1",
+        "role": "baseline"
+      }
+    ],
+    "wind": [
+      {
+        "name": "lightgbm",
+        "version": "773a75ca26ea",
+        "role": "live",
+        "trained_on": "2024\u20132025"
+      },
+      {
+        "name": "chronos2_ft",
+        "version": "lora-f55496168d0c",
+        "role": "baseline",
+        "checkpoint": "amazon/chronos-2",
+        "adapter": "hf://immuaz/rfl-chronos2-lora/wind_onshore.pt@5859bd7c46aa8f8987ac07efaea136d6076d5f7e",
+        "device": "cpu"
+      },
+      {
+        "name": "chronos2",
+        "version": "zero-shot, chronos-forecasting 3.0.0",
+        "role": "baseline",
+        "checkpoint": "amazon/chronos-2",
+        "adapter": null,
+        "device": "cpu"
+      },
+      {
+        "name": "persistence",
+        "version": "1",
+        "role": "baseline"
+      }
+    ]
+  },
+  "models_failed_to_load": [],
+  "model_errors": [],
+  "model_seconds": {
+    "pv": {
+      "chronos2_ft": 3.621,
+      "lightgbm": 0.049,
+      "chronos2": 3.143,
+      "persistence": 0.004
+    },
+    "wind": {
+      "lightgbm": 0.048,
+      "chronos2_ft": 6.052,
+      "chronos2": 5.615,
+      "persistence": 0.006
+    }
+  },
+  "note": "made after the fact with the inputs as known at the cut-off: not a live forecast. Weather `previous_day2` was final at the cut-off; SMARD values may include later revisions."
+}
