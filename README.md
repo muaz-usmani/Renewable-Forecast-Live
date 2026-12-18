@@ -257,6 +257,7 @@ weather variables).
 | `live/forecast.py` | One daily run: inputs as known at the 09:00 cut-off, checks, every model with its fallback level, stored per issue day (156 steps × 9 quantiles, capacity, record of inputs, checks, models and code commit); a stored live forecast is never replaced |
 | `live/models.py` | The models of the daily run. So far: LightGBM trained as the live model (rounds from 2024→2025, refit on 2024–2025), saved with a version; persistence |
 | `live/score.py` | Score the forecasts whose day has been published (CRPS, MAE and bias of the median, share inside the 10–90 % band); a site-day without a forecast is a failure |
+| `live/daily.py` | The daily job (phase 3): download the recent window, forecast today, score the last 16 days, write `index.html`, into a checkout of the `live-data` branch |
 | `live/replay.py`, `live/report.py` | Proxy live test: the daily run replayed for past days, scored, and an HTML report (`data/replay/report.html`) |
 | `backtest/jobs.py` | Phase 2 in one place: uploads `data/benchmark` to ClearML, queues the zero-shot and LightGBM runs (and the one-off transfer test), fetches their results; persistence runs locally |
 | `backtest/transfer.py` | One-off transfer test (run 2026-12-18, not part of the plan): the LoRA weights fine-tuned in the earlier private benchmark, loaded as they are and scored on this data |
@@ -341,8 +342,10 @@ python -m rfl.core.report                                             # docs/res
 
 ### Phase 3: Live pipeline (about 1 week)
 
-- **Schedule:** GitHub Actions cron. Cron runs in UTC and may start late, so the job is scheduled at
-  07:00 and 08:00 UTC and works out the 09:00 Berlin cut-off itself.
+- **Schedule:** GitHub Actions cron (`.github/workflows/daily.yml`, running `python -m rfl.live.daily`).
+  Cron runs in UTC and may start late, so the job runs after the cut-off, at 08:15 UTC (09:15 in
+  winter, 10:15 in summer, Berlin), with a second try at 10:45 UTC, and works out the 09:00 Berlin
+  cut-off itself. Either way the forecast is committed hours before its delivery day starts.
   - The cut-off is enforced on the data, not the clock: only target values before 09:00, and only
     weather runs published before 09:00, are used, whenever the job actually runs.
   - A second run on the same day does nothing if the forecast already exists.
@@ -363,8 +366,17 @@ python -m rfl.core.report                                             # docs/res
 - **Model files:** Chronos-2's pretrained weights from Hugging Face, cached between runs (later also
   the fine-tuned LoRA adapter, phase 5). LightGBM is saved with a version. Inference runs on CPU:
   8 series, one forecast each per day.
-- **Scoring:** a daily job scores every forecast whose delivery day is published (D+2), with
-  `rfb.evaluate` on the same scored points as the backtest.
+- **Scoring:** the same job scores every forecast whose delivery day is published (D+2), on the same
+  scored points as the backtest; the last 16 issue days are scored again on every run, since SMARD
+  revises recent days.
+- **Store:** the `live-data` branch (6.3): the capacity series, the LightGBM models, every stored
+  forecast, the scores, `index.html` (the last 14 days and the run log) and `runs.jsonl`. Raw
+  downloads are kept as a workflow artifact for 30 days. The capacity series is not refreshed by the
+  job (the export is 3.3 GB): it is held at its last value, with a failed step once it is more than
+  45 days old; refresh it with `rfl.rebuild` here and copy `capacity_daily.parquet` to the branch.
+- **Set up 2026-12-18.** Tested from an empty folder like a runner: downloads in 78 s (40 SMARD
+  requests, 83 Open-Meteo calls), the forecast used generation up to the 07:15 UTC interval (cut-off
+  08:00 UTC), no check problems.
 
 **Done when:** the replay issues every day with Chronos-2, and then the pipeline has run 14 days in a
 row without anyone touching it, and every day has a forecast and, two days later, a score.
@@ -453,13 +465,13 @@ Not needed for the portfolio; each is a self-contained addition.
 ### 6.1 Daily flow
 
 ```
-07:00/08:00 UTC  cron ──► forecast job
+08:15/10:45 UTC  cron ──► forecast job
                           ├─ download SMARD (up to 09:00 Berlin) ─┐
                           ├─ download Open-Meteo (runs < 09:00) ──┼─► checks ─► inputs ─┐
                           └─ store raw responses ─────────────────┘                     │
-                     live model, LightGBM, persistence ─► store ─► commit to public data branch
-daily, later     cron ──► scoring job: SMARD actuals for D-2 ─► rfb.evaluate ─► scores ─► dashboard
-10:00 Berlin     cron ──► no forecast for today? ─► GitHub issue
+                     live model and the others ─► store ─► commit to the live-data branch
+same job                  SMARD actuals for the last 16 days ─► scores ─► index.html, dashboard
+(phase 4)        cron ──► no forecast for today? ─► GitHub issue
 ```
 
 ### 6.2 What a stored forecast contains
@@ -470,8 +482,9 @@ deleted.
 
 ### 6.3 Proof of no hindsight
 
-Each day's forecast file is committed to a public data branch, or pushed to a public Hugging Face
-dataset, before the delivery day starts. The git or Hub timestamp shows it was made in advance.
+Each day's forecast file is committed to the public `live-data` branch before the delivery day
+starts. The commit timestamp shows it was made in advance, and the record inside it shows the latest
+generation value it used and that every weather value came from a run before the cut-off.
 
 ### 6.4 Model interface: data in, data out
 
@@ -544,11 +557,11 @@ Renewable-Forecast-Live/
     build.py
     rebuild.py
     backtest/          jobs (ClearML runs), stats, select
-    live/              forecast, models, score, replay, report
+    live/              daily, forecast, models, score, replay, report
   dashboard/           Streamlit app (Hugging Face Spaces)
   tests/
   docs/                protocol (adapted from rfb), results, decisions
-  .github/workflows/   ci, forecast, score, alert
+  .github/workflows/   ci, daily (forecast and score), alert
 ```
 
 ---

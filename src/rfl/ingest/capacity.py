@@ -91,6 +91,19 @@ def load(out_dir: Path = mastr.OUT_DIR, export: str | None = None) -> pd.DataFra
     return pd.read_parquet(path(out_dir, export))
 
 
+def extend(table: pd.DataFrame, until: date) -> pd.DataFrame:
+    """The series held at its last value per technology and zone up to until (README 3.2: when no
+    newer export is at hand, keep using the last series)."""
+    frames = [table]
+    for (tech, zone), g in table.groupby(["technology", "zone"]):
+        last = pd.Timestamp(g["day"].max())
+        days = pd.date_range(last + pd.Timedelta(days=1), pd.Timestamp(until), freq="D")
+        if len(days):
+            frames.append(pd.DataFrame({"day": days, "technology": tech, "zone": zone,
+                                        "mw": float(g.loc[g["day"] == g["day"].max(), "mw"].iloc[0])}))
+    return pd.concat(frames, ignore_index=True)[table.columns]
+
+
 def capacity_at(table: pd.DataFrame, technology: str, zone: str, times: pd.DatetimeIndex) -> pd.Series:
     """Capacity in MW at each time (tz-aware): the value of its day in Europe/Berlin."""
     if times.tz is None:

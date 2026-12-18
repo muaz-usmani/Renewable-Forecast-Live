@@ -67,12 +67,14 @@ class Inputs:
     versions: dict[str, Any]
 
 
-def load_inputs() -> Inputs:
+def load_inputs(cap: pd.DataFrame | None = None, capacity_export: str | None = None) -> Inputs:
+    """Generation and weather from data/raw; capacity from the latest extracted export, or the given table."""
     gen = smard.load(series=SERIES)
     points = openmeteo.load()
-    cap = capacity.load()
+    if cap is None:
+        cap, capacity_export = capacity.load(), capacity.path().parent.name
     weather = openmeteo.area_weather(points[["area", "point", "time_utc", *openmeteo.VARIABLES]])
-    versions = {"generation_last_download_utc": str(gen["downloaded_utc"].max()), "capacity_export": capacity.path().parent.name,
+    versions = {"generation_last_download_utc": str(gen["downloaded_utc"].max()), "capacity_export": capacity_export,
                 "weather_point_hours_filled": int(points["filled"].sum())}
     return Inputs(gen, points, cap, weather, versions)
 

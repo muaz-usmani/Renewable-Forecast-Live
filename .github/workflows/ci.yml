@@ -2,6 +2,8 @@ name: CI
 
 on:
   push:
+    branches-ignore:
+      - live-data  # forecasts and scores only, no code (rfl.live.daily)
   pull_request:
 
 permissions:

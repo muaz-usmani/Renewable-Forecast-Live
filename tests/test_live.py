@@ -318,3 +318,49 @@ def test_project_adapters_are_pinned_hub_files():
     for a, ref in live.specs["chronos2_ft"].adapters.items():
         repo, filename, revision = models.parse_hf(ref)
         assert revision and len(revision) == 40, f"{a}: pin the adapter to a Hub commit"
+
+
+# ---------------------------------------------------------------- the daily job
+
+
+def test_capacity_is_held_at_its_last_value():
+    from rfl.ingest import capacity as cap_mod
+
+    t = pd.DataFrame({"day": pd.to_datetime(["2026-12-16", "2026-12-17"] * 2), "technology": ["solar"] * 2 + ["wind_onshore"] * 2,
+                      "zone": "TenneT", "mw": [10.0, 11.0, 20.0, 21.0]})
+    out = cap_mod.extend(t, date(2026, 12, 20))
+    last = out[out["day"] == pd.Timestamp("2026-12-20")].set_index("technology")["mw"]
+    assert last.to_dict() == {"solar": 11.0, "wind_onshore": 21.0} and len(out) == 10
+    assert len(cap_mod.extend(t, date(2026, 12, 1))) == 4  # nothing to add
+
+
+def test_daily_run_forecasts_once_scores_and_publishes(tiny_lgbm, tmp_path, monkeypatch):
+    from rfl.live import daily
+
+    store = tmp_path / "live"
+    for m in tiny_lgbm.values():
+        models.save(m, store / "models")
+    monkeypatch.setattr(daily, "load_capacity", lambda store, day: (capacity(), "test", 0))
+    monkeypatch.setattr(daily.live_forecast, "load_inputs", lambda cap, export: inputs())
+    first = daily.run(store, DAY, offline=True)
+    assert [n for n, ok, _ in first.steps if not ok] == []
+    assert fc.stored(store) == [DAY] and (store / "index.html").exists()
+    scores = pd.read_parquet(store / "scores.parquet")
+    assert set(scores["issue_day"]) == {DAY.isoformat()} and (scores["status"] == "scored").all()
+    second = daily.run(store, DAY, offline=True)
+    assert "already stored" in dict((n, d) for n, _, d in second.steps)["forecast"]
+    runs = [json.loads(x) for x in (store / "runs.jsonl").read_text().splitlines()]
+    assert len(runs) == 2 and runs[0]["steps"][0]["name"] == "download"
+    assert len(pd.read_parquet(store / "scores.parquet")) == len(scores)  # scored again, not twice
+
+
+def test_daily_fails_when_no_forecast_is_stored(tmp_path, monkeypatch):
+    from rfl.live import daily
+
+    def broken(store, day):
+        raise FileNotFoundError("capacity/capacity_daily.parquet")
+
+    monkeypatch.setattr(daily, "load_capacity", broken)
+    assert daily.main(["--store", str(tmp_path / "live"), "--day", DAY.isoformat(), "--offline"]) == 1
+    steps = json.loads((tmp_path / "live" / "runs.jsonl").read_text())["steps"]
+    assert {s["name"]: s["ok"] for s in steps} == {"download": True, "inputs": False, "forecast": False, "score": False, "report": True}
