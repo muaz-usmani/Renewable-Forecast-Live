@@ -10,10 +10,12 @@ forecast before the day starts, and scores itself against what actually happened
 
 **[See today's forecast →](https://muaz-usmani.github.io/Renewable-Forecast-Live/)**
 
-![Wind power in the 50Hertz area: the issued forecast and its 10–90 % band against the actual generation](docs/img/forecast-wind-50hertz.png)
+[![The live page: headline scores per technology, and tomorrow's wind forecast for the TenneT area against what happened](docs/img/live-page.png)](https://muaz-usmani.github.io/Renewable-Forecast-Live/)
 
-*Onshore wind in the 50Hertz grid area, in % of installed capacity: the issued forecast (blue) with
-its 10–90 % uncertainty band, the other models (dotted) and what actually happened (black).*
+*The [live page](https://muaz-usmani.github.io/Renewable-Forecast-Live/): which model issues each
+technology and how it scores, then the issued forecast (blue) with its 10–90 % uncertainty band
+against the actual generation (black). Shaded days were forecast afterwards to fill the history and
+are marked as not live.*
 
 ---
 
