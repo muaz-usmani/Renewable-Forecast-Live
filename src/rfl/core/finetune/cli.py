@@ -29,6 +29,11 @@ def build_parser(description: str | None = None) -> argparse.ArgumentParser:
     p.add_argument("--patience", type=int, default=5, help="evaluations without improvement before stopping")
     p.add_argument("--log-every", type=int, default=50)
     p.add_argument("--seed", type=int, default=SEED, help=f"LoRA initialisation and example order; any seed but {SEED} adds _seed<n> to the file names")
+    p.add_argument("--fixed-lr", type=float, default=None,
+                   help="fixed mode: no learning-rate search and no validation run; one training on train + val years "
+                        "with this learning rate, for --fixed-epochs-pv/-wind epochs; gives test predictions only")
+    p.add_argument("--fixed-epochs-pv", type=float, default=None, help="fixed mode: epochs over the solar examples")
+    p.add_argument("--fixed-epochs-wind", type=float, default=None, help="fixed mode: epochs over the wind examples")
     p.add_argument("--device", default=None, help="default: cuda if available, else cpu")
     p.add_argument("--data", type=Path, default=Path("data/benchmark"))
     p.add_argument("--work", type=Path, default=Path("data/finetune"))

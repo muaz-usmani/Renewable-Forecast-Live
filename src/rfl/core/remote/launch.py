@@ -93,8 +93,9 @@ def task_spec(job: str, model: str | None, tech: str, extra: list[str]) -> tuple
     if job == "finetune":
         from rfl.core.finetune.cli import build_parser as ft_parser
 
-        seed = vars(ft_parser().parse_args(["--model", model, *extra]))["seed"]
-        return f"finetune {model} {tech} seed={seed}", finetune_overrides(model, tech, extra)
+        d = vars(ft_parser().parse_args(["--model", model, *extra]))
+        fixed = f" fixed lr={d['fixed_lr']:g}" if d["fixed_lr"] is not None else ""
+        return f"finetune {model} {tech} seed={d['seed']}{fixed}", finetune_overrides(model, tech, extra)
     if tech != "both":
         raise SystemExit("--tech is for fine-tuning; a zero-shot run covers both technologies")
     from rfl.core.zeroshot.run import build_parser as zs_parser

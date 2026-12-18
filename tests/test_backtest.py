@@ -132,9 +132,15 @@ def test_finetune_queues_chronos2(tmp_path, monkeypatch):
     jobs.save_state({"dataset_id": "ds1", "tasks": []}, state_path)
     jobs.main(["finetune", "--queue", "gpu", "--state", str(state_path)])
     jobs.main(["finetune", "--queue", "gpu", "--seed", "1", "--state", str(state_path)])
-    assert calls[0] == ["--job", "finetune", "--queue", "gpu", "--dataset-id", "ds1", "--model", "chronos2"]
-    assert calls[1][-3:] == ["--", "--seed", "1"]
+    assert calls[0] == ["--job", "finetune", "--queue", "gpu", "--dataset-id", "ds1", "--model", "chronos2", "--",
+                        "--fixed-lr", "0.0001", "--fixed-epochs-pv", "0.1309", "--fixed-epochs-wind", "0.1247"]
+    assert calls[1][-2:] == ["--seed", "1"]
     assert [(t["job"], t["model"], t["seed"]) for t in json.loads(state_path.read_text())["tasks"]] == [
         ("finetune", "chronos2", None), ("finetune", "chronos2", 1)]
     name, _ = launch.task_spec("finetune", "chronos2", "both", [])
     assert name == "finetune chronos2 both seed=42"
+    name, args = launch.task_spec("finetune", "chronos2", "both", calls[0][9:])
+    assert name == "finetune chronos2 both seed=42 fixed lr=0.0001"
+    assert dict(args) == {"model": "chronos2", "fixed_lr": "0.0001", "fixed_epochs_pv": "0.1309", "fixed_epochs_wind": "0.1247"}
+    jobs.main(["finetune", "--queue", "gpu", "--search", "--state", str(state_path)])
+    assert calls[2] == ["--job", "finetune", "--queue", "gpu", "--dataset-id", "ds1", "--model", "chronos2"]

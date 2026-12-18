@@ -154,3 +154,32 @@ def test_seed_sets_lora_initialisation_and_training(series, tmp_path):
         return m.net.bias.item()
 
     assert trained(3) == trained(3) and trained(3) != trained(4)
+
+
+def test_fixed_mode_trains_once_on_train_and_val(series, tmp_path, monkeypatch):
+    from rfl.core.finetune import run as ft
+
+    monkeypatch.setattr(ft, "predict_forecasts", lambda *a, **k: pd.DataFrame({"site": ["x"]}))  # Tiny has no adapter
+    calls, real = [], ft.train
+    monkeypatch.setattr(ft, "train", lambda *a, **k: calls.append((len(a[2]), a[3], k["max_steps"])) or real(*a, **k))
+    args = ft.build_parser().parse_args(["--model", "chronos2", "--fixed-lr", "0.01", "--fixed-epochs-pv", "0.5",
+                                         "--fixed-epochs-wind", "0.25", "--work", str(tmp_path)])
+    meta = {"weather_columns": {"temperature_2m": {"available_for": ["pv", "wind"]}}}
+    res = ft.run_tech_fixed(Tiny("cpu"), series, ds.build_forecasts(series), meta, "wind", args, Progress(tmp_path, "tiny", {}), 0)
+    n = len(ExampleSource(series, "wind", ["temperature_2m"]).start_rows(("train", "val")))
+    assert calls == [(n, 0.01, round(0.25 * n / 4))]  # one training, on train + val, epochs x examples / batch size
+    assert res["val_pred"] is None and res["info"]["mode"] == "fixed" and res["info"]["refit_steps"] == round(0.25 * n / 4)
+    saved = torch.load(tmp_path / "models" / "tiny_wind_refit.pt", weights_only=False)
+    assert saved["meta"]["settings"] == "fixed" and saved["meta"]["learning_rate"] == 0.01 and saved["meta"]["technology"] == "wind"
+
+
+def test_fixed_mode_needs_epochs_for_every_technology():
+    from rfl.core.finetune import run as ft
+
+    p = ft.build_parser()
+    with pytest.raises(SystemExit, match="fixed-epochs-wind"):
+        ft.check_fixed(p.parse_args(["--model", "chronos2", "--fixed-lr", "1e-4", "--fixed-epochs-pv", "0.1"]), ["pv", "wind"])
+    ft.check_fixed(p.parse_args(["--model", "chronos2", "--fixed-lr", "1e-4", "--fixed-epochs-pv", "0.1"]), ["pv"])
+    with pytest.raises(SystemExit, match="need --fixed-lr"):
+        ft.check_fixed(p.parse_args(["--model", "chronos2", "--fixed-epochs-pv", "0.1"]), ["pv"])
+    assert ft.fixed_steps(0.1309, 67432, 4) == 2207

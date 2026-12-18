@@ -396,19 +396,23 @@ end.
 ### Phase 5: Chronos-2 fine-tuned on SMARD (about 1 week)
 
 - LoRA fine-tuning of Chronos-2 on this dataset, with weather, as a ClearML job (`rfl.core.finetune`,
-  the same code as `rfb`): train on 2024, choose the number of steps on 2025, then refit on
-  2024–2025 with those steps. Solar and wind get one adapter each.
-  `python -m rfl.backtest.jobs finetune --queue v100-1`; `jobs fetch` then puts the predictions in
-  `data/predictions` and the refit adapters in `data/finetune`.
-- Scored like phase 2: it is added to `results.md` next to zero-shot, with the Diebold-Mariano test
-  against it.
+  the same code as `rfb`). Decided 2026-12-18: **no search and no validation run.** The settings
+  come from the earlier benchmark's Chronos-2 fine-tuning: learning rate 1e-4 for both
+  technologies, and its best number of epochs (0.131 solar, 0.125 wind; this dataset has a similar
+  number of examples). One training per technology on 2024–2025: about 2,200 steps for solar and
+  2,000 for wind. `python -m rfl.backtest.jobs finetune --queue v100-1` (fixed mode; `--search`
+  runs the full search instead); `jobs fetch` then puts the predictions in `data/predictions` and
+  the adapters in `data/finetune`.
+- Scored on the 2026 test year only, next to zero-shot and LightGBM in `results.md`, with the
+  Diebold-Mariano test. There is no fair 2025 score: the model was trained on 2025.
 - The adapter is published on the Hugging Face Hub with its training settings, code commit and data
   version. It is trained only on public data, so it can be public.
 - It is a second configuration of the same `Chronos2` class (zero-shot plus an adapter path), so the
   daily run needs no new code.
 - From the day it is ready it runs daily next to zero-shot. It becomes the live model, by a pull
-  request changing `config.toml`, if it beats LightGBM (the live model) on the 2025 validation
-  year, with the Diebold-Mariano test.
+  request changing `config.toml`, if it beats LightGBM (the live model) on the 2026 test year, with
+  the Diebold-Mariano test. That uses the test year for one decision, which the plan otherwise
+  avoids (3.5); accepted 2026-12-18 to skip a second training, and stated in the write-up.
 
 **Done when:** the fine-tuned model's scores are in `results.md`, it runs daily, and the dashboard
 shows it next to zero-shot.

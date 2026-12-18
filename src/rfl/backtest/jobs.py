@@ -10,9 +10,10 @@ Steps; each records what it did in data/backtest/jobs.json:
                dataset's weather. The weights are the refit of the newest finished task in that
                benchmark's ClearML project (--source-project) that holds them.
     lgbm       queue LightGBM (CPU)
-    finetune   queue the LoRA fine-tuning of Chronos-2 on this data (phase 5, rfl.core.finetune): one
-               run per learning rate on the train year, the best chosen on the val year, then the
-               refit on both; with weather. The refit weights go live if it beats LightGBM.
+    finetune   queue the LoRA fine-tuning of Chronos-2 on this data (phase 5, rfl.core.finetune), in
+               fixed mode: the learning rate and epochs the earlier benchmark chose (CARRIED_OVER),
+               one training per technology on train + val, with weather; test predictions and the
+               adapter to go live. --search runs the full search instead.
     replay-upload  the replay's inputs (SMARD, weather, daily capacity, trained LightGBM) -> a ClearML dataset
     replay     queue the replay (rfl.live.replay) with --live (default chronos2), --device, --threads
     fetch      download the results of every finished task into data/predictions
@@ -137,10 +138,16 @@ def cmd_lgbm(state: dict[str, Any], args: argparse.Namespace) -> None:
 
 
 FINETUNE_MODEL = "chronos2"  # README phase 5: only Chronos-2 is fine-tuned
+# Decided 2026-12-18: no search here. The earlier benchmark's Chronos-2 fine-tuning chose learning
+# rate 1e-4 for both technologies, best at step 1400 of 42770 solar examples and step 800 of 25662
+# wind examples, batch size 4: 0.1309 and 0.1247 epochs. Epochs, not steps, carry over (as its refit).
+CARRIED_OVER = {"lr": 1e-4, "epochs_pv": 0.1309, "epochs_wind": 0.1247}
 
 
 def cmd_finetune(state: dict[str, Any], args: argparse.Namespace) -> None:
-    extra = ["--seed", str(args.seed)] if args.seed is not None else []
+    extra = [] if args.search else ["--fixed-lr", f"{CARRIED_OVER['lr']:g}", "--fixed-epochs-pv", str(CARRIED_OVER["epochs_pv"]),
+                                    "--fixed-epochs-wind", str(CARRIED_OVER["epochs_wind"])]
+    extra += ["--seed", str(args.seed)] if args.seed is not None else []
     queue(state, args, "finetune", FINETUNE_MODEL, extra, seed=args.seed)
 
 
@@ -229,6 +236,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--force", action="store_true", help="fetch: download again, overwriting local files")
     p.add_argument("--dry-run", action="store_true", help="print what would be queued, queue nothing")
     p.add_argument("--seed", type=int, default=None, help="finetune: another seed than the default")
+    p.add_argument("--search", action="store_true", help="finetune: learning-rate search and validation run instead of fixed mode")
     p.add_argument("--live", default="chronos2", help="replay: the live model for the run")
     p.add_argument("--device", default=None, help="replay: cpu or cuda (default: cuda if available)")
     p.add_argument("--threads", type=int, default=None, help="replay: torch CPU threads, e.g. 2 as on a GitHub runner")

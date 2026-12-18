@@ -12,6 +12,11 @@ For each technology:
    best validation run (best step x refit examples / validation-run examples). It
    gives the test-year predictions.
 
+Fixed mode (--fixed-lr with --fixed-epochs-pv/-wind): no search and no validation run. One
+training per technology on train- and val-year examples, with that learning rate for that many
+epochs (steps = epochs x examples / batch size), gives the refit weights and the test-year
+predictions only. For settings carried over from an earlier run.
+
 --seed sets the LoRA initialisation and the order of the training examples. The
 default seed writes the usual file names; any other seed adds _seed<n> to every file
 (e.g. chronos2_ft_cov_seed1_val.parquet), so the runs of several seeds sit side by
@@ -350,6 +355,63 @@ def run_tech(model, series, forecasts, meta, tech, args, progress: Progress, tec
     }
 
 
+def fixed_steps(epochs: float, n_examples: int, batch_size: int) -> int:
+    return max(1, int(round(epochs * n_examples / batch_size)))
+
+
+def run_tech_fixed(model, series, forecasts, meta, tech, args, progress: Progress, techs_left: int) -> dict:
+    """Fixed mode: one training on train + val with the given learning rate and epochs; test predictions only."""
+    years = config.splits()
+    run = run_name(model.name, args.seed)
+    covariates = covariate_columns(meta, tech)
+    source = ExampleSource(series, tech, covariates)
+    starts = source.start_rows(("train", "val"))
+    epochs = args.fixed_epochs_pv if tech == "pv" else args.fixed_epochs_wind
+    steps = fixed_steps(epochs, len(starts), args.batch_size)
+    lr = args.fixed_lr
+    progress.log(f"{model.display_name} [{tech}] fixed: lr {lr:g}, {epochs:g} epochs = {steps} steps over {len(starts)} examples "
+                 f"({years.span('train', 'val')}), {len(covariates)} covariates, {model.n_trainable / 1e6:.2f}M LoRA parameters")
+    label = f"{run} [{tech}] fixed lr {lr:g}"
+    fresh(model, args.seed)
+    torch.cuda.reset_peak_memory_stats() if torch.cuda.is_available() else None
+    t = time.time()
+    train(model, source, starts, lr, args.batch_size, progress, label, max_steps=steps, seed=args.seed, log_every=args.log_every,
+          remaining_after=lambda: techs_left * steps * progress.sec_per_step())
+    seconds = round(time.time() - t, 1)
+    path = model.save(args.work / "models" / f"{run}_{tech}_refit.pt", technology=tech, covariates=covariates, learning_rate=lr,
+                      batch_size=args.batch_size, seed=args.seed, steps=steps, epochs=epochs, settings="fixed",
+                      trained_on=years.span("train", "val"), used_for=f"{years.test} predictions; the model to reuse")
+    progress.log(f"{label}: {steps} steps done ({fmt_duration(seconds)}); saved {path}; predicting {years.test}")
+    progress.saved(path)
+    f = forecasts[forecasts["scored"] & (forecasts["asset_type"] == tech)]
+    test_pred = predict_forecasts(model, series, f[f["split"] == "test"], "test", tech, covariates, args.predict_batch_size)
+    return {
+        "val_pred": None,
+        "test_pred": test_pred,
+        "info": {
+            "covariates": covariates,
+            "mode": "fixed",
+            "examples": {"refit": int(len(starts))},
+            "learning_rate": lr,
+            "epochs": epochs,
+            "refit_steps": steps,
+            "refit_seconds": seconds,
+            "peak_gpu_gb": round(torch.cuda.max_memory_allocated() / 1e9, 2) if torch.cuda.is_available() else None,
+            "saved_models": {"refit": str(path)},
+        },
+    }
+
+
+def check_fixed(args: argparse.Namespace, techs: list[str]) -> None:
+    if args.fixed_lr is None:
+        if args.fixed_epochs_pv is not None or args.fixed_epochs_wind is not None:
+            raise SystemExit("--fixed-epochs-pv/-wind need --fixed-lr")
+        return
+    missing = [t for t in techs if (args.fixed_epochs_pv if t == "pv" else args.fixed_epochs_wind) is None]
+    if missing:
+        raise SystemExit(f"--fixed-lr needs --fixed-epochs-{'/'.join(missing)}")
+
+
 def build_parser() -> argparse.ArgumentParser:
     return _build_parser(__doc__)
 
@@ -358,17 +420,26 @@ def run(args: argparse.Namespace, progress_cls=Progress) -> None:
     """Fine-tune one model for the chosen technologies; progress_cls(work_dir, model, plan) tracks it."""
     techs = list(TECHS) if args.tech == "both" else [args.tech]
     args.device = args.device or ("cuda" if torch.cuda.is_available() else "cpu")
+    check_fixed(args, techs)
+    fixed = args.fixed_lr is not None
     run_stem = run_name(args.model, args.seed)
-    plan = {"techs": techs, "seed": args.seed, "learning_rates": args.lrs, "max_steps": args.max_steps, "eval_every": args.eval_every,
-            "patience": args.patience, "batch_size": args.batch_size, "lora": {"rank": LORA_RANK, "alpha": LORA_ALPHA}}
+    if fixed:
+        plan = {"techs": techs, "seed": args.seed, "mode": "fixed", "learning_rate": args.fixed_lr,
+                "epochs": {"pv": args.fixed_epochs_pv, "wind": args.fixed_epochs_wind}, "batch_size": args.batch_size,
+                "lora": {"rank": LORA_RANK, "alpha": LORA_ALPHA}}
+    else:
+        plan = {"techs": techs, "seed": args.seed, "learning_rates": args.lrs, "max_steps": args.max_steps, "eval_every": args.eval_every,
+                "patience": args.patience, "batch_size": args.batch_size, "lora": {"rank": LORA_RANK, "alpha": LORA_ALPHA}}
     progress = progress_cls(args.work, run_stem, plan)
     progress.log(f"Fine-tuning {run_stem}: {json.dumps(plan)}")
     series, forecasts, meta = load_benchmark(args.data)
     model = MODELS[args.model](args.device)
 
     for i, tech in enumerate(techs):
-        res = run_tech(model, series, forecasts, meta, tech, args, progress, techs_left=len(techs) - i - 1)
+        res = (run_tech_fixed if fixed else run_tech)(model, series, forecasts, meta, tech, args, progress, techs_left=len(techs) - i - 1)
         for split in ("val", "test"):
+            if res[f"{split}_pred"] is None:
+                continue
             path = args.work / f"{run_stem}_{tech}_{split}.parquet"
             res[f"{split}_pred"].to_parquet(path, index=False)
             progress.saved(path)
@@ -377,19 +448,23 @@ def run(args: argparse.Namespace, progress_cls=Progress) -> None:
         progress.saved(info_path)
         progress.update(done_techs=techs[: i + 1])
 
-    # Assemble the benchmark prediction files once both technologies exist.
-    parts = {t: [args.work / f"{run_stem}_{t}_{s}.parquet" for s in ("val", "test")] for t in TECHS}
+    # Assemble the benchmark prediction files once both technologies exist (fixed mode: test only).
+    splits = ("test",) if fixed else ("val", "test")
+    parts = {t: [args.work / f"{run_stem}_{t}_{s}.parquet" for s in splits] for t in TECHS}
     if all(path.exists() for paths in parts.values() for path in paths):
         args.out.mkdir(parents=True, exist_ok=True)
         stem = "_".join([f"{args.model}_ft_cov", *([] if args.seed == SEED else [f"seed{args.seed}"])])
-        for j, split in enumerate(("val", "test")):
+        for j, split in enumerate(splits):
             path = args.out / f"{stem}_{split}.parquet"
             pd.concat([pd.read_parquet(parts[t][j]) for t in TECHS], ignore_index=True).to_parquet(path, index=False)
             progress.saved(path)
+        years = config.splits()
+        training = ({"test": f"LoRA fine-tuned on {years.span('train', 'val')}, learning rate and epochs carried over from an "
+                             "earlier benchmark"} if fixed else training_description())
         info = {
             "model": model.display_name,
             "checkpoint": model.checkpoint,
-            "training": training_description(),
+            "training": training,
             "seed": args.seed,
             "plan": plan,
             "technologies": {t: json.loads((args.work / f"{run_stem}_{t}_info.json").read_text(encoding="utf-8")) for t in TECHS},
