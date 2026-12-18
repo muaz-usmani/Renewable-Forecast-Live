@@ -5,7 +5,8 @@ supervision, scores itself, and shows its forecasts and scores on a public dashb
 the methods and code of Renewable-Forecast-Benchmark (`rfb`), but uses public data only.
 
 This file is the plan, with what is done marked in each phase (section 5). It is a portfolio project:
-changed 2026-12-18 to a slimmer plan, with one live model, two baselines and a dashboard.
+changed 2026-12-18 to a slimmer plan: Chronos-2 zero-shot live first, Chronos-2 fine-tuned on SMARD
+later, both run next to two baselines and shown on a dashboard.
 
 ---
 
@@ -21,11 +22,13 @@ The project has two parts:
 1. **Backtest:** a fair, leak-free evaluation on 2024–2026. It uses the same protocol as `rfb`, but
    with weather forecasts as they were actually issued (see 3.3). That fixes the benchmark's main
    limitation, scores that were too optimistic.
-2. **Live system:** a daily pipeline that runs the live model (chosen in the backtest) next to two
-   baselines, LightGBM and persistence, publishes each forecast before its day starts, scores it, and
-   shows it all on a public dashboard.
+2. **Live system:** a daily pipeline that runs the live model next to two baselines, LightGBM and
+   persistence, publishes each forecast before its day starts, scores it, and shows it all on a
+   public dashboard. The live model is Chronos-2: zero-shot first, then Chronos-2 fine-tuned on
+   SMARD (phase 5). Both use weather. Models plug in behind one interface (6.4), so switching is a
+   one-line change to `config.toml`.
 
-Serving, cost measurements, a model registry and retraining are optional extras (phase 5).
+Serving, cost measurements, retraining and offshore wind are optional extras (phase 6).
 
 ### What it shows for ML engineering roles
 
@@ -35,7 +38,8 @@ Serving, cost measurements, a model registry and retraining are optional extras 
 | Data ingestion with checks and fallbacks | Data contracts, handling failures gracefully |
 | Daily scheduled pipeline | Orchestration, reliable unattended runs |
 | Stored forecasts with timestamps, scored later | Honest evaluation that can be checked; no hindsight |
-| Live model chosen on validation, run next to two baselines | Honest model selection; showing a big model earns its place |
+| One model interface, live model set in config | Swappable models; zero-shot and fine-tuned behind the same contract |
+| Chronos-2 run next to two baselines, fine-tuned version later | Showing a big model earns its place; measured gain from fine-tuning |
 | Public dashboard and an alert | Monitoring models after deployment |
 | CI on every push | Engineering basics |
 
@@ -78,7 +82,7 @@ SMARD is the Federal Network Agency's electricity market data platform. Its open
 **The series ("sites" in `rfb` terms):**
 
 - Solar: 4 series, one per grid area
-- Wind: 4 onshore series. The 2 offshore series are an optional extra (phase 5), as extra sites in the wind model.
+- Wind: 4 onshore series. The 2 offshore series are an optional extra (phase 6), as extra sites in the wind model.
 
 Total: 8 series (10 with offshore). Like `rfb`, each technology gets one model trained on all its
 series (protocol 1.2).
@@ -228,7 +232,7 @@ personal repository.
 | `lgbm.py` | As is | Year labels from config |
 | `lstm.py` | Adapt (optional) | Its input features follow the earlier private projects; rebuild them from this project's columns. It can be left out of v1. |
 | `zeroshot/` (adapters, `batch.py`, `run.py`, `models.py`) | As is | None, as long as `metadata.json` keeps `rfb`'s format |
-| `finetune/` (`models.py`, `examples.py`, `run.py`) | As is | Year labels and the training description from config. `save` and `load_finetuned` load the transferred weights (phase 2) and, if one goes live, in the daily run. |
+| `finetune/` (`models.py`, `examples.py`, `run.py`) | As is | Year labels and the training description from config. Fine-tunes Chronos-2 on SMARD (phase 5); `save` and `load_finetuned` load its LoRA adapter in the daily run. |
 | `remote/` (ClearML) | As is | Project name; dataset name. See 8 on which server to use. |
 | `report.py` | Adapt | Split titles and training labels from config; site aliases switched off (public areas). Live scores added as a third section. |
 | `tests/` | As is, plus new | The synthetic-data tests run in CI without any downloads. |
@@ -253,10 +257,10 @@ weather variables).
 | `live/models.py` | The models of the daily run. So far: LightGBM trained as the live model (rounds from 2024→2025, refit on 2024–2025), saved with a version; persistence |
 | `live/score.py` | Score the forecasts whose day has been published (CRPS, MAE and bias of the median, share inside the 10–90 % band); a site-day without a forecast is a failure |
 | `live/replay.py`, `live/report.py` | Proxy live test: the daily run replayed for past days, scored, and an HTML report (`data/replay/report.html`) |
-| `backtest/jobs.py` | Phase 2 in one place: uploads `data/benchmark` to ClearML, queues the zero-shot, transfer and LightGBM runs, fetches their results; persistence runs locally |
-| `backtest/transfer.py` | Transfer test: the LoRA weights fine-tuned in the earlier private benchmark (refit), loaded as they are and scored on this data; no training |
+| `backtest/jobs.py` | Phase 2 in one place: uploads `data/benchmark` to ClearML, queues the zero-shot and LightGBM runs (and the one-off transfer test), fetches their results; persistence runs locally |
+| `backtest/transfer.py` | One-off transfer test (run 2026-12-18, not part of the plan): the LoRA weights fine-tuned in the earlier private benchmark, loaded as they are and scored on this data |
 | `backtest/stats.py` | Daily CRPS, Diebold-Mariano test (Newey-West variance), block-bootstrap intervals, calibration (share below each quantile, 80 % and 60 % band coverage) |
-| `backtest/select.py` | The first live model per technology, on the val year only; writes `docs/live_model.json` |
+| `backtest/select.py` | Ranks models on the val year and writes `docs/live_model.json`. Not used for the decision any more: the live model is Chronos-2 by choice (phase 2) |
 | `dashboard/` | Streamlit app on Hugging Face Spaces, reading the public data branch (phase 4) |
 | `.github/workflows/` | CI, daily forecast and scoring, the missing-forecast alert |
 
@@ -299,51 +303,38 @@ Open-Meteo calls, the stored capacity export kept) and the build passed with 0 e
 From nothing it takes over 2 hours, nearly all of it the weather history. Still open in phase 1: how late
 SMARD publishes at 09:00.
 
-### Phase 2: Backtest (a few days; no fine-tuning)
+### Phase 2: Backtest (a few days)
 
-Changed 2026-12-18: **no model is fine-tuned in this project.** The models fine-tuned in the earlier
-private benchmark are tested here as they are instead.
+Changed 2026-12-18: **the live model is Chronos-2, chosen up front**, not picked from a field of
+models. The backtest measures it against the baselines; there is no selection step and no
+with-or-without-weather experiment: every model uses weather.
 
 - Persistence and LightGBM (CPU, minutes).
-- Zero-shot: Chronos-2, TiRex-2 and t0-gamma, with and without weather. TTM-R3 is optional (it needs
-  its own environment).
-- **Transfer test:** Chronos-2, TiRex-2 and t0-gamma with the LoRA weights fine-tuned in the earlier
-  private benchmark (its refit weights, trained on all its years), loaded unchanged and scored on
-  the SMARD areas with this dataset's weather columns. Those differ from the columns the weights
-  were trained with (17 for solar and 26 for wind there, 9 and 12 here, wind direction in degrees
-  there, as sine and cosine here); the models take any set of covariates, and the prediction info
-  records both lists. The weights stay on the ClearML server; nothing derived from that benchmark's
-  data is committed. Inference only, on a GPU.
-- `report.py` writes `docs/results.md`: validation 2025, test 2026, per area.
-- Choose the live model on **2025 validation only**: the lowest CRPS per technology. Only it,
-  LightGBM and persistence run daily; the other models stay results in `results.md`.
-- Added rigour (missing in `rfb`): a Diebold-Mariano test and bootstrap confidence intervals between
-  models, and a calibration check (how often actuals fall in each band).
+- Chronos-2 zero-shot, with weather (GPU, on ClearML).
+- `report.py` writes `docs/results.md`: validation 2025, test 2026, per area, with a Diebold-Mariano
+  test and bootstrap confidence intervals between models, and a calibration check (how often actuals
+  fall in each band). These are added rigour, missing in `rfb`.
+- The first run (2026-12-18) also scored TiRex-2 zero-shot and a one-off transfer test (the LoRA
+  weights fine-tuned in the earlier private benchmark, loaded unchanged). Those stay in the results
+  as extra rows; they do not run daily and are not repeated.
 
-**Done when:** `results.md` can be regenerated from the stored predictions, and the first live model
-is chosen and saved.
+**Done when:** `results.md` can be regenerated from the stored predictions and shows Chronos-2
+zero-shot against LightGBM and persistence on both years.
 
-**How it runs (added 2026-12-18).** Every model that is trained or needs a GPU runs on ClearML;
-only persistence, which learns nothing, runs locally. Commit and push first: the agent clones the
-pushed commit.
+**How it runs.** The GPU model runs on ClearML; LightGBM is trained there too, since training goes to
+ClearML (8). Only persistence, which learns nothing, runs locally. Commit and push first: the agent
+clones the pushed commit.
 
 ```
-python -m rfl.backtest.jobs upload                          # data/benchmark -> ClearML dataset
-python -m rfl.backtest.jobs local                           # persistence
-python -m rfl.backtest.jobs zeroshot --queue v100-1         # Chronos-2, TiRex-2, t0-gamma; with and without weather
-python -m rfl.backtest.jobs transfer --queue v100-1         # the same three with the earlier benchmark's LoRA weights
-python -m rfl.backtest.jobs lgbm --queue default            # LightGBM
-python -m rfl.backtest.jobs fetch                           # results -> data/predictions
-python -m rfl.backtest.select                               # docs/live_model.json
-python -m rfl.core.report                                   # docs/results.md
+python -m rfl.backtest.jobs upload                                    # data/benchmark -> ClearML dataset
+python -m rfl.backtest.jobs local                                     # persistence
+python -m rfl.backtest.jobs zeroshot --models chronos2 --queue v100-1 # Chronos-2 zero-shot
+python -m rfl.backtest.jobs lgbm --queue default                      # LightGBM
+python -m rfl.backtest.jobs fetch                                     # results -> data/predictions
+python -m rfl.core.report                                             # docs/results.md
 ```
 
-`python -m rfl.backtest.jobs status` shows every task. Choices made in the code: the transfer
-weights for each model and technology come from the newest finished task in the earlier
-benchmark's ClearML project that holds them. `select.py` also records the two runners-up, for the
-write-up; they do not run daily.
-The fine-tuning code (`rfl.core.finetune`, with `--seed`) stays: it loads the transferred weights,
-and it is there if fine-tuning is wanted later.
+`python -m rfl.backtest.jobs status` shows every task.
 
 ### Phase 3: Live pipeline (about 1 week)
 
@@ -353,23 +344,25 @@ and it is there if fine-tuning is wanted later.
     weather runs published before 09:00, are used, whenever the job actually runs.
   - A second run on the same day does nothing if the forecast already exists.
 - **Steps:** download (SMARD, Open-Meteo) → check → build inputs → forecast with the live model,
-  LightGBM and persistence → store → publish (commit to the public data branch, 6.3).
+  LightGBM and persistence, all through the model interface (6.4) → store → publish (commit to the
+  public data branch, 6.3).
+- **Plug Chronos-2 in:** a `Chronos2` model class behind the interface; `config.toml` names it as
+  the live model. This replaces LightGBM as live, which it is in the replay so far.
 - **Fallbacks, in order:**
-  1. The live model with full inputs.
-  2. The live model without weather, if weather is missing.
-  3. LightGBM.
-  4. Persistence.
+  1. The live model (Chronos-2, with weather).
+  2. LightGBM (also needs weather).
+  3. Persistence (needs only generation; used when weather is missing).
 
   Each stored forecast records which level produced it. A day without any forecast counts as a
   failure in the scores; it is never left out.
-- **Model files:** pretrained weights from Hugging Face, cached between runs. If a transferred model is
-  live, its LoRA adapters too (see risk 11). LightGBM is saved with a version. Inference runs on CPU:
+- **Model files:** Chronos-2's pretrained weights from Hugging Face, cached between runs (later also
+  the fine-tuned LoRA adapter, phase 5). LightGBM is saved with a version. Inference runs on CPU:
   8 series, one forecast each per day.
 - **Scoring:** a daily job scores every forecast whose delivery day is published (D+2), with
   `rfb.evaluate` on the same scored points as the backtest.
 
-**Done when:** the pipeline has run 14 days in a row without anyone touching it, and every day has a
-forecast and, two days later, a score.
+**Done when:** the replay issues every day with Chronos-2, and then the pipeline has run 14 days in a
+row without anyone touching it, and every day has a forecast and, two days later, a score.
 
 **Proxy live test first (added 2026-12-16):** `python -m rfl.live.replay` runs the same daily code
 for the last 14 past issue days, with the inputs as known at each cut-off, scores them and writes
@@ -384,17 +377,35 @@ issue day 2026-12-01 to 12-14 issued by LightGBM, no check errors.
 - **Dashboard:** Streamlit on Hugging Face Spaces (free), reading the public data branch.
   - Tomorrow's forecast: an uncertainty band per area and technology.
   - Yesterday's forecast against the actual generation, filled in as it is published.
-  - Rolling 30-day CRPS per model: the live model, LightGBM and persistence.
+  - Rolling 30-day CRPS per model: Chronos-2 (zero-shot, later also fine-tuned), LightGBM and
+    persistence.
   - Calibration: actual coverage of the 80 % band.
   - How the live model was chosen, linking to `docs/results.md`.
 - **One alert:** a GitHub issue opened automatically when no forecast exists by 10:00 Berlin.
-- **Switching the live model** is a reviewed pull request that changes `docs/live_model.json`; no
+- **Switching the live model** is a reviewed pull request that changes one line of `config.toml`; no
   automatic promotion.
 
 **Done when:** the dashboard is public and linked from the README, and the alert has been tested end to
 end.
 
-### Phase 5: Optional extras (only if time)
+### Phase 5: Chronos-2 fine-tuned on SMARD (about 1 week)
+
+- LoRA fine-tuning of Chronos-2 on this dataset, with weather, as a ClearML job (`rfl.core.finetune`,
+  the same code as `rfb`): train on 2024, choose the number of steps on 2025, then refit on
+  2024–2025 with those steps. Solar and wind get one adapter each.
+- Scored like phase 2: it is added to `results.md` next to zero-shot, with the Diebold-Mariano test
+  against it.
+- The adapter is published on the Hugging Face Hub with its training settings, code commit and data
+  version. It is trained only on public data, so it can be public.
+- It is a second configuration of the same `Chronos2` class (zero-shot plus an adapter path), so the
+  daily run needs no new code.
+- From the day it is ready it runs daily next to zero-shot. It becomes the live model, by a pull
+  request changing `config.toml`, if it beats zero-shot on the 2025 validation year.
+
+**Done when:** the fine-tuned model's scores are in `results.md`, it runs daily, and the dashboard
+shows it next to zero-shot.
+
+### Phase 6: Optional extras (only if time)
 
 Not needed for the portfolio; each is a self-contained addition.
 
@@ -402,17 +413,17 @@ Not needed for the portfolio; each is a self-contained addition.
   1,000 forecasts against CRPS for each model.
 - A model registry with shadow models and a promotion rule (CRPS lower over 60 scored days,
   Diebold-Mariano, coverage no worse).
-- Monthly retraining of LightGBM on all data so far.
+- Monthly retraining of the baselines and the adapter on all data so far.
 - Offshore wind for 50Hertz and TenneT; weather combined with capacity weights (3.3, v2).
 
-### Phase 6: Write-up (2–3 days, after at least a month of live data)
+### Phase 7: Write-up (2–3 days, after at least a month of live data)
 
 - A README written as a landing page: the problem, the headline chart, a link to the dashboard, the
   architecture diagram, key decisions.
 - A technical post covering:
   - backtest against live results;
   - what the as-issued weather changed compared with short-range weather;
-  - transferred fine-tuned models against zero-shot;
+  - Chronos-2 fine-tuned on SMARD against zero-shot, in the backtest and live;
   - incidents from live operation and how they were handled.
 
 ---
@@ -441,6 +452,49 @@ deleted.
 
 Each day's forecast file is committed to a public data branch, or pushed to a public Hugging Face
 dataset, before the delivery day starts. The git or Hub timestamp shows it was made in advance.
+
+### 6.4 Model interface: data in, data out
+
+Every model in the daily run, backtest scoring and dashboard goes through one contract, so switching
+the model changes nothing else.
+
+**In:** a window per technology, as `rfb` series rows: every site of that technology, days D-7 to
+D+1 at 15-minute steps. Columns: `site`, `asset_type`, `time`, `time_utc`, `target` (generation as a
+fraction of capacity, empty after the cut-off), the weather columns for that technology
+(`metadata.json` lists them), and `installed_capacity_kw`. The pipeline builds it (`window_series`
+in `live/forecast.py`); no model reads raw data itself.
+
+**Out:** per site, a 156 × 9 array: 156 steps from the 09:00 cut-off to the end of D+1, quantiles 0.1
+to 0.9, as fractions of capacity. The pipeline clips, stores and scores it; no model writes files.
+
+```python
+class Forecaster(Protocol):
+    name: str                        # e.g. "chronos2", "chronos2_ft", "lightgbm", "persistence"
+    version: str                     # changes when the weights change
+    needs: tuple[str, ...]           # inputs it cannot run without: "generation", "weather"
+    def predict(self, window: pd.DataFrame) -> dict[str, np.ndarray]: ...  # site -> (156, 9)
+```
+
+**Which model is live** is configuration, not code:
+
+```toml
+[live]
+solar = "chronos2"           # later "chronos2_ft", if it wins on validation
+wind_onshore = "chronos2"
+
+[models.chronos2]
+class = "Chronos2"
+checkpoint = "amazon/chronos-2"
+
+[models.chronos2_ft]
+class = "Chronos2"
+checkpoint = "amazon/chronos-2"
+adapter = "hf://<user>/rfl-chronos2-lora/{asset_type}"
+```
+
+Zero-shot and fine-tuned are the same class: the fine-tuned one only adds an adapter. LightGBM and
+persistence implement the same contract (today they have two different `predict` signatures; phase 3
+unifies them).
 
 ---
 
@@ -474,9 +528,9 @@ Renewable-Forecast-Live/
 |---|---|---|
 | Daily jobs | GitHub Actions | Free (public repository) |
 | Inference | CPU on the Actions runner | Free |
-| GPU inference (phase 2) and training | ClearML (decided 2026-12-18): training and GPU runs go to the ClearML server as jobs, never to the local machine. No fine-tuning in phase 2 | Free |
+| GPU inference (phase 2) and training | ClearML (decided 2026-12-18): training and GPU runs, including the fine-tuning in phase 5, go to the ClearML server as jobs, never to the local machine | Free |
 | Experiment tracking | ClearML (free hosted tier) with `rfb.remote` | Free |
-| Model files | Hugging Face Hub (pretrained weights; LoRA adapters only if allowed, risk 11) | Free |
+| Model files | Hugging Face Hub (Chronos-2's pretrained weights; the phase 5 LoRA adapter) | Free |
 | Dashboard | Streamlit Community Cloud or Hugging Face Spaces | Free |
 | Published forecasts | Public data branch or Hugging Face dataset | Free |
 
@@ -496,11 +550,11 @@ personal project. Confirm before using them; otherwise use one of the options ab
 | 4 | Capacity source per area | Decided 2026-12-16: Marktstammdatenregister, daily, as known at the time; SMARD's yearly values only as a check (3.2) |
 | 5 | Publication delay at 09:00 | Measure in phase 1; context end follows |
 | 6 | Only one year (2024) for training in the validation run, and weather only from 2024-01-20 (wind at hub height from 2024-02-17) | Accepted; the refit uses 2024–2025 |
-| 7 | GPU | Decided 2026-12-18: ClearML (see 8); no fine-tuning in phase 2 |
+| 7 | GPU | Decided 2026-12-18: ClearML (see 8) for the backtest and the phase 5 fine-tuning |
 | 8 | API terms and model licences | Checked 2026-12-15: all allow it, with attribution ([docs/terms.md](docs/terms.md)). Recheck before the first public release. |
 | 9 | Grid-area weather from points | v1 mean of points, v2 capacity weights |
 | 10 | GitHub Actions cron delays | Cut-off enforced on data, two scheduled runs, alert at 10:00 |
-| 11 | A transferred model wins, but its LoRA weights come from the private benchmark | Decide after phase 2: publish them on Hugging Face if allowed (see 1), or fetch them in the daily job with a secret; otherwise the best zero-shot model goes live and the transfer stays a backtest result |
+| 11 | Chronos-2 on the free Actions runner's CPU: time and memory for 8 series | Measure in phase 3; LightGBM is the fallback if it does not finish |
 
 ---
 
@@ -511,9 +565,10 @@ personal project. Confirm before using them; otherwise use one of the options ab
 | 1 | 0 Setup, start of 1 Data |
 | 2 | 1 Data |
 | 3–4 | 2 Backtest |
-| 5 | 3 Live pipeline |
+| 5 | 3 Live pipeline, with Chronos-2 zero-shot |
 | 6 | 4 Dashboard |
-| 7 onwards | 6 Write-up once a month of live scores exists; 5 Optional extras if wanted |
+| 7 | 5 Chronos-2 fine-tuned on SMARD |
+| 8 onwards | 7 Write-up once a month of live scores exists; 6 Optional extras if wanted |
 
 After week 6 there is a working live system and a public dashboard to show, so you can start applying
 from then.
