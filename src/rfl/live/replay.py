@@ -7,8 +7,8 @@ data/replay/report.html.
 
 Days: by default the last --days issue days whose delivery day SMARD has complete. They fall in
 the 2026 test year: replay scores are for checking the pipeline, never for choosing a model
-(README 3.5). LightGBM is the live model as it will be trained (on 2024-2025); it is trained
-from data/benchmark the first time and then reused (rfl.live.models).
+(README 3.5). The models are those of config.toml [live]; LightGBM is trained as it will be
+(on 2024-2025) from data/benchmark the first time and then reused (rfl.live.models).
 
 Replay files go to data/replay/ and are replaced on every run; live files (data/live/) never are.
 
@@ -28,7 +28,7 @@ import webbrowser
 from datetime import date, timedelta
 from pathlib import Path
 
-from rfl import build, rebuild
+from rfl import build, config, rebuild
 from rfl.core import dataset as ds
 from rfl.live import forecast as live_forecast
 from rfl.live import models as live_models
@@ -57,11 +57,10 @@ def run(n_days: int = DAYS, end: date | None = None, out_dir: Path = REPLAY_DIR,
     steps.append(("load inputs", True, f"generation downloaded up to {inp.versions['generation_last_download_utc']}, "
                   f"capacity export {inp.versions['capacity_export']} ({time.monotonic() - t:.0f} s)"))
     t = time.monotonic()
-    have = all(live_models.load(a) is not None for a in ("pv", "wind"))
-    bench = None if have and not retrain else ds.load_benchmark(build.OUT_DIR)
-    lg = live_models.ensure_lightgbm(["pv", "wind"], bench, retrain=retrain)
-    steps.append(("models", True, "; ".join(f"LightGBM {a} {m.version} (trained on {m.info['trained_on']})" for a, m in lg.items())
-                  + f"; persistence ({time.monotonic() - t:.0f} s)"))
+    models = live_models.build(config.live(), ["pv", "wind"], benchmark=lambda: ds.load_benchmark(build.OUT_DIR), retrain=retrain)
+    loaded = "; ".join(f"{a}: " + ", ".join(f"{m.name} {m.version}" for m in ms) for a, ms in models.models.items())
+    load_failed = "; ".join(f"{f['model']} ({f['asset_type']}) did not load: {f['error']}" for f in models.failed)
+    steps.append(("models", not models.failed, loaded + (f"; {load_failed}" if load_failed else "") + f" ({time.monotonic() - t:.0f} s)"))
 
     days = replay_days(inp, n_days, end)
     if (out_dir / "forecasts").exists():
@@ -70,7 +69,7 @@ def run(n_days: int = DAYS, end: date | None = None, out_dir: Path = REPLAY_DIR,
     failed = []
     for d in days:
         try:
-            f, rec = live_forecast.issue(d, inp, lg, mode="replay")
+            f, rec = live_forecast.issue(d, inp, models, mode="replay")
             live_forecast.store(f, rec, out_dir, overwrite=True)
             log.info("%s: %s", d, sorted({s["live_model"] or "none" for s in rec["sites"]}))
         except Exception as e:  # a day that cannot be issued is reported, the others go on

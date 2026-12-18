@@ -23,17 +23,20 @@ W, H = 960, 240
 PAD = {"l": 44, "r": 12, "t": 12, "b": 26}
 NAMES = {"crps": "CRPS", "mae": "MAE of median", "bias": "bias of median", "inside_80": "inside 10–90 %",
          "site_days_without_forecast": "site-days without forecast"}
-MODEL_COLOR = {"lightgbm": "var(--series-1)", "persistence": "var(--series-2)"}
+MODEL_COLOR = {"lightgbm": "var(--series-1)", "persistence": "var(--series-2)", "chronos2": "var(--series-3)",
+               "chronos2_ft": "var(--series-4)"}
 CREDITS = ("Generation: Bundesnetzagentur | SMARD.de · Weather: Open-Meteo.com (DWD ICON-EU) · "
            "Capacity: Marktstammdatenregister, © Bundesnetzagentur, dl-de/by-2-0")
 
 CSS = """
 .viz-root { color-scheme: light; --surface-1:#ffffff; --page:#f9f9f9; --text-primary:#191919; --text-secondary:#666666;
-  --grid:#e7e7e7; --axis:#c2c2c2; --series-1:#257de0; --series-2:#f47230; --actual:#191919; --border:rgba(11,11,11,0.10);
+  --grid:#e7e7e7; --axis:#c2c2c2; --series-1:#257de0; --series-2:#f47230; --series-3:#1baa7c; --series-4:#9a5bd5;
+  --actual:#191919; --border:rgba(11,11,11,0.10);
   --good:#006c10; --critical:#dc3c3d; --warning-ink:#8a5a00; }
 @media (prefers-color-scheme: dark) { :root:where(:not([data-theme="light"])) .viz-root { color-scheme: dark; --surface-1:#191919;
   --page:#0b0b0b; --text-primary:#efefef; --text-secondary:#9c9c9c; --grid:#303030; --axis:#474747; --series-1:#338ced;
-  --series-2:#e76624; --actual:#efefef; --border:rgba(255,255,255,0.10); --good:#53c556; --critical:#eb6263; --warning-ink:#fbb315; } }
+  --series-2:#e76624; --series-3:#2fbf8f; --series-4:#a979e0;
+  --actual:#efefef; --border:rgba(255,255,255,0.10); --good:#53c556; --critical:#eb6263; --warning-ink:#fbb315; } }
 body { margin:0; background:var(--page); }
 .viz-root { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; color:var(--text-primary); background:var(--page);
   max-width:1000px; margin:0 auto; padding:24px 20px 48px; }

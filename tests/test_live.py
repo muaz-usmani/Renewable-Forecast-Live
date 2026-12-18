@@ -27,7 +27,7 @@ def inputs(gen=None, points=None):
 
 
 @pytest.fixture(scope="module")
-def tiny_models():
+def tiny_lgbm():
     """3-round LightGBM per technology, trained on the synthetic benchmark."""
     series, _, meta = build.build_tables(generation(), weather(), capacity())
     out = {}
@@ -38,6 +38,12 @@ def tiny_models():
         boosters, _ = lgbm.fit(rows, features, sites, rounds={q: 3 for q in QCOLS})
         out[a] = models.LightGBM(a, boosters, {"features": features, "sites": sites, "version": f"tiny-{a}", "trained_on": "synthetic"})
     return out
+
+
+@pytest.fixture(scope="module")
+def tiny_models(tiny_lgbm):
+    """The default configuration: LightGBM live, persistence as the fallback."""
+    return models.ModelSet({a: [m, models.Persistence()] for a, m in tiny_lgbm.items()})
 
 
 # ---------------------------------------------------------------- pieces
@@ -65,8 +71,8 @@ def test_persistence_copies_day_before_and_fills_back():
     assert q[ds.LEAD_STEPS + 10, 0] == target[5 * 96 + 10]  # missing on N-1: taken from N-2
 
 
-def test_models_save_and_load(tiny_models, tmp_path):
-    m = tiny_models["pv"]
+def test_models_save_and_load(tiny_lgbm, tmp_path):
+    m = tiny_lgbm["pv"]
     models.save(m, tmp_path)
     back = models.load("pv", tmp_path)
     assert back.version == "tiny-pv" and set(back.boosters) == set(QCOLS)
@@ -164,3 +170,101 @@ def test_replay_days_end_on_the_last_complete_delivery_day():
     days = replay.replay_days(inp, 3)
     assert days == [date(2024, 4, 4), date(2024, 4, 5), date(2024, 4, 6)]  # last delivery day 04-07
     assert replay.replay_days(inp, 2, end=date(2024, 4, 3)) == [date(2024, 4, 2), date(2024, 4, 3)]
+
+
+# ---------------------------------------------------------------- model interface (README 6.4)
+
+
+class FakeChronos:
+    """Stands in for the Chronos-2 adapter: records the batch, answers with known quantiles."""
+
+    device = "cpu"
+
+    def __init__(self, fail=False):
+        self.batches, self.fail = [], fail
+
+    def predict(self, batch):
+        if self.fail:
+            raise RuntimeError("out of memory")
+        self.batches.append(batch)
+        q = np.linspace(0.9, -0.1, 9)  # reversed, one negative: the model output is sorted and clipped
+        return np.broadcast_to(q, (len(batch), ds.HORIZON_STEPS, 9)).copy()
+
+
+def window(asset_type="pv", points=None):
+    inp = inputs(points=points)
+    cut = fc.published(inp.gen, fc.issue_time(DAY))
+    return {w.asset_type: w for w in fc.windows(fc.window_series(inp, cut, DAY), DAY)}[asset_type]
+
+
+def test_window_is_the_standard_input():
+    w = window("wind")
+    assert w.sites() == sorted(s for s in w.rows["site"].unique()) and len(w.sites()) == 4
+    g, i = w.site(w.sites()[0])
+    assert g["time"].iloc[i] == pd.Timestamp("2024-04-02 09:00") and i >= ds.CONTEXT_STEPS
+    assert len(w.horizon(w.sites()[0])) == ds.HORIZON_STEPS
+    assert g["target"].iloc[i:].isna().all()  # nothing after the cut-off reaches a model
+    assert "wind_speed_120m" in w.weather_columns and "shortwave_radiation" not in w.weather_columns
+
+
+def test_every_model_answers_the_same_way(tiny_lgbm):
+    w = window("pv")
+    for m in (tiny_lgbm["pv"], models.Persistence(), models.Chronos2("pv", FakeChronos())):
+        out = m.predict(w)
+        assert set(out) == set(w.sites()), m.name
+        assert all(models.valid(q) for q in out.values()), m.name
+
+
+def test_chronos2_gets_the_backtest_inputs():
+    from rfl.core.zeroshot.batch import covariate_columns
+
+    fake = FakeChronos()
+    w = window("wind")
+    out = models.Chronos2("wind", fake).predict(w)
+    b = fake.batches[0]
+    meta = {"weather_columns": build.weather_columns()}
+    assert b.covariate_names == covariate_columns(meta, "wind")  # the same covariates as the backtest
+    assert b.target.shape == (4, ds.CONTEXT_STEPS) and b.covariates.shape == (4, len(b.covariate_names), ds.CONTEXT_STEPS + ds.HORIZON_STEPS)
+    g, i = w.site(w.sites()[0])
+    assert np.allclose(b.target[0], g["target"].to_numpy()[i - ds.CONTEXT_STEPS : i], equal_nan=True)
+    q = out[w.sites()[0]]
+    assert (np.diff(q, axis=1) >= 0).all() and q.min() == 0.0  # sorted, clipped
+
+
+def test_chronos2_leaves_out_sites_without_weather():
+    pts = weather()
+    pts = pts[pts["time_utc"] < pd.Timestamp("2024-04-02", tz="UTC")]
+    assert models.Chronos2("pv", FakeChronos()).predict(window("pv", points=pts)) == {}
+
+
+def test_live_model_from_the_order_and_fallback_on_error(tiny_lgbm):
+    ok = models.ModelSet({a: [models.Chronos2(a, FakeChronos()), m, models.Persistence()] for a, m in tiny_lgbm.items()})
+    f, rec = fc.issue(DAY, inputs(), ok)
+    assert {(s["live_model"], s["fallback_level"]) for s in rec["sites"]} == {("chronos2", 0)}
+    assert set(f.loc[f["role"] == "live", "model"]) == {"chronos2"} and set(f["model"]) == {"chronos2", "lightgbm", "persistence"}
+    assert [m["name"] for m in rec["models"]["pv"]] == ["chronos2", "lightgbm", "persistence"]
+    assert rec["models"]["pv"][0]["role"] == "live" and rec["models"]["pv"][0]["checkpoint"] == "amazon/chronos-2"
+    broken = models.ModelSet({a: [models.Chronos2(a, FakeChronos(fail=True)), m, models.Persistence()] for a, m in tiny_lgbm.items()})
+    f, rec = fc.issue(DAY, inputs(), broken)
+    assert {(s["live_model"], s["fallback_level"]) for s in rec["sites"]} == {("lightgbm", 1)}
+    assert {e["model"] for e in rec["model_errors"]} == {"chronos2"} and "out of memory" in rec["model_errors"][0]["error"]
+
+
+def test_build_loads_the_configured_models_and_records_failures(tiny_lgbm, tmp_path, monkeypatch):
+    from rfl import config
+
+    for m in tiny_lgbm.values():
+        models.save(m, tmp_path)
+    live = config.parse_live({"pv": "chronos2", "wind": "lightgbm", "baselines": ["lightgbm", "persistence"]}, {})
+
+    def no_torch(*args, **kwargs):
+        raise ImportError("No module named 'torch'")
+
+    monkeypatch.setattr(models, "load_chronos2", no_torch)
+    built = models.build(live, ["pv", "wind"], root=tmp_path)
+    assert [m.name for m in built.models["pv"]] == ["lightgbm", "persistence"]  # chronos2 skipped, recorded
+    assert [m.name for m in built.models["wind"]] == ["lightgbm", "persistence"]
+    assert built.failed == [{"asset_type": "pv", "model": "chronos2", "error": "ImportError: No module named 'torch'"}]
+    monkeypatch.setattr(models, "load_chronos2", lambda spec, a, device, cache: models.Chronos2(a, FakeChronos(), name=spec.name))
+    built = models.build(live, ["pv"], root=tmp_path)
+    assert [m.name for m in built.models["pv"]] == ["chronos2", "lightgbm", "persistence"] and not built.failed

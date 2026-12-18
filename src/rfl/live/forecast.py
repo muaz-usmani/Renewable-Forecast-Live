@@ -7,8 +7,10 @@
    as registered by D-1.
 2. Checks on those inputs (rfl.checks). An error makes every model that needs that input
    unavailable for the day.
-3. Every model that can run: LightGBM (needs weather), persistence (needs generation). The
-   first available in that order is the issued ("live") forecast; its fallback level is its
+3. Every configured model that can run (config.toml [live]: the live model, then the
+   baselines), each through the same interface (rfl.live.models.Window in, 156 x 9 quantiles
+   per site out). A model whose inputs failed their checks is not run. Per site, the first model
+   in that order with a valid forecast is the issued ("live") one; its fallback level is its
    position (0 = the intended model). Others are stored as shadow forecasts. If none can run,
    the day is stored with no forecast and counts as a failure when scored.
 4. Stored, one file per issue day: forecasts/<D>.parquet (156 steps x 9 quantiles per site and
@@ -37,7 +39,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from rfl import build, checks
+from rfl import build, checks, config
 from rfl.areas import centre
 from rfl.core import dataset as ds
 from rfl.core.evaluate import QCOLS
@@ -118,50 +120,62 @@ def window_series(inp: Inputs, gen_cut: pd.DataFrame, day: date) -> pd.DataFrame
     return ds.build_series(pd.concat(rows, ignore_index=True), {"sites": site_meta()})
 
 
-def issue(day: date, inp: Inputs, lgbm_models: dict[str, live_models.LightGBM], mode: str = "live") -> tuple[pd.DataFrame, dict[str, Any]]:
+def windows(series: pd.DataFrame, day: date) -> list[live_models.Window]:
+    """The standard model input, one per technology."""
+    issue_local = pd.Timestamp(datetime(day.year, day.month, day.day, 9))
+    weather = build.weather_columns()
+    return [live_models.Window(str(a), rows.reset_index(drop=True), issue_local,
+                               tuple(c for c, info in weather.items() if a in info["available_for"]))
+            for a, rows in series.groupby("asset_type", sort=True)]
+
+
+def issue(day: date, inp: Inputs, models: live_models.ModelSet, mode: str = "live") -> tuple[pd.DataFrame, dict[str, Any]]:
     """The forecasts of one issue day and their record; nothing is written."""
     cutoff = issue_time(day)
     gen_cut = published(inp.gen, cutoff)
     issues = input_checks(inp, gen_cut, day, cutoff)
     ok = available(issues)
     series = window_series(inp, gen_cut, day)
-    persistence = live_models.Persistence()
-    frames, sites_record = [], []
-    for site, g in series.groupby("site", sort=True):
-        g = g.reset_index(drop=True)
-        asset_type = g["asset_type"].iloc[0]
-        issue_row = int(np.flatnonzero(g["time"] == pd.Timestamp(datetime(day.year, day.month, day.day, 9)))[0])
-        horizon = g.iloc[issue_row : issue_row + ds.HORIZON_STEPS]
-        candidates: list[tuple[str, str, Any]] = []  # (model, version, quantiles)
-        lg = lgbm_models.get(asset_type)
-        weather_cols = [c for c in (lg.info["features"] if lg else []) if c != "site"]
-        if lg is not None and ok["weather"] and not horizon[weather_cols].isna().any().any():
-            candidates.append(("lightgbm", lg.version, lg.predict(horizon)))
-        if ok["generation"]:
-            q = persistence.predict_window(g["target"].to_numpy(dtype=float), issue_row)
-            if not np.isnan(q[ds.LEAD_STEPS:]).any():
-                candidates.append(("persistence", persistence.version, q))
-        order = ["lightgbm", "persistence"]
-        live = min(candidates, key=lambda c: order.index(c[0]))[0] if candidates else None
-        sites_record.append({"site": site, "live_model": live, "fallback_level": order.index(live) if live else None,
-                             "models": [c[0] for c in candidates]})
-        for name, version, q in candidates:
-            f = pd.DataFrame({"site": site, "asset_type": asset_type, "model": name, "model_version": version,
-                              "role": "live" if name == live else "shadow", "fallback_level": order.index(name),
-                              "issue_time": horizon["time"].iloc[0], "time": horizon["time"].to_numpy(),
-                              "time_utc": horizon["time_utc"].to_numpy(), "step": np.arange(ds.HORIZON_STEPS, dtype="int16"),
-                              "capacity_mw": horizon["installed_capacity_kw"].to_numpy() / 1000.0,
-                              "scored_step": horizon["scored_step"].to_numpy(dtype=bool)})
-            f[QCOLS] = np.clip(q, 0.0, None)
-            frames.append(f)
+    frames, sites_record, model_errors = [], [], []
+    for window in windows(series, day):
+        order = models.models.get(window.asset_type, [])
+        names = [m.name for m in order]
+        results: dict[str, live_models.Quantiles] = {}
+        for m in order:
+            if not all(ok[n] for n in m.needs):
+                continue
+            try:
+                results[m.name] = m.predict(window)
+            except Exception as e:  # recorded; the next model in the order issues the day
+                log.exception("%s failed for %s", m.name, window.asset_type)
+                model_errors.append({"asset_type": window.asset_type, "model": m.name, "error": f"{type(e).__name__}: {e}"})
+        versions = {m.name: m.version for m in order}
+        for site in window.sites():
+            horizon = window.horizon(site)
+            candidates = [(n, results[n][site]) for n in names if n in results and site in results[n] and live_models.valid(results[n][site])]
+            live = candidates[0][0] if candidates else None
+            sites_record.append({"site": site, "live_model": live, "fallback_level": names.index(live) if live else None,
+                                 "models": [c[0] for c in candidates]})
+            for name, q in candidates:
+                f = pd.DataFrame({"site": site, "asset_type": window.asset_type, "model": name, "model_version": versions[name],
+                                  "role": "live" if name == live else "shadow", "fallback_level": names.index(name),
+                                  "issue_time": horizon["time"].iloc[0], "time": horizon["time"].to_numpy(),
+                                  "time_utc": horizon["time_utc"].to_numpy(), "step": np.arange(ds.HORIZON_STEPS, dtype="int16"),
+                                  "capacity_mw": horizon["installed_capacity_kw"].to_numpy() / 1000.0,
+                                  "scored_step": horizon["scored_step"].to_numpy(dtype=bool)})
+                f[QCOLS] = np.clip(q, 0.0, None)
+                frames.append(f)
     forecasts = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
     record = {
         "issue_day": day.isoformat(), "delivery_day": (day + timedelta(days=1)).isoformat(), "mode": mode,
         "cutoff_utc": str(cutoff), "created_utc": datetime.now(UTC).isoformat(timespec="seconds"),
         "code_commit": live_models.code_commit(), "inputs": {**inp.versions, "available": ok,
         "latest_generation_used_utc": str(gen_cut["time_utc"].max()), "publication_lag_minutes": PUBLICATION_LAG.total_seconds() / 60},
-        "checks": checks.table(issues).to_dict(orient="records"), "sites": sites_record,
-        "models": {a: {"version": m.version, "trained_on": m.info.get("trained_on")} for a, m in lgbm_models.items()},
+        "checks": checks.table(issues).to_dict(orient="records"),
+        "sites": sorted(sites_record, key=lambda r: str(r["site"])),
+        "models": {a: [{"name": m.name, "version": m.version, "role": "live" if k == 0 else "baseline", **m.summary()}
+                       for k, m in enumerate(order)] for a, order in models.models.items()},
+        "models_failed_to_load": models.failed, "model_errors": model_errors,
     }
     return forecasts, record
 
@@ -200,8 +214,8 @@ def main(argv: list[str] | None = None) -> int:
         log.info("forecast for %s already stored; nothing to do", day)
         return 0
     inp = load_inputs()
-    lg = live_models.ensure_lightgbm(sorted(set(build.ASSET_TYPE.values())), None)
-    forecasts, record = issue(day, inp, lg)
+    models = live_models.build(config.live(), sorted(set(build.ASSET_TYPE.values())))
+    forecasts, record = issue(day, inp, models)
     path = store(forecasts, record, args.out)
     log.info("stored %s: %s", path, [(s["site"], s["live_model"]) for s in record["sites"]])
     return 0

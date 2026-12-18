@@ -346,8 +346,9 @@ python -m rfl.core.report                                             # docs/res
 - **Steps:** download (SMARD, Open-Meteo) → check → build inputs → forecast with the live model,
   LightGBM and persistence, all through the model interface (6.4) → store → publish (commit to the
   public data branch, 6.3).
-- **Plug Chronos-2 in:** a `Chronos2` model class behind the interface; `config.toml` names it as
-  the live model. This replaces LightGBM as live, which it is in the replay so far.
+- **Plug Chronos-2 in:** the `Chronos2` model class behind the interface is done (6.4). Left: run
+  the replay with it (it needs torch, so not on this machine), measure its time on CPU, then set
+  `pv` and `wind` to `chronos2` in `config.toml` [live]. LightGBM is live until then.
 - **Fallbacks, in order:**
   1. The live model (Chronos-2, with weather).
   2. LightGBM (also needs weather).
@@ -468,33 +469,39 @@ in `live/forecast.py`); no model reads raw data itself.
 to 0.9, as fractions of capacity. The pipeline clips, stores and scores it; no model writes files.
 
 ```python
-class Forecaster(Protocol):
-    name: str                        # e.g. "chronos2", "chronos2_ft", "lightgbm", "persistence"
-    version: str                     # changes when the weights change
+class Forecaster(Protocol):          # rfl.live.models
+    name: str                        # the name in config.toml: "chronos2", "chronos2_ft", "lightgbm", ...
     needs: tuple[str, ...]           # inputs it cannot run without: "generation", "weather"
-    def predict(self, window: pd.DataFrame) -> dict[str, np.ndarray]: ...  # site -> (156, 9)
+    version: str                     # changes when the weights change
+    def summary(self) -> dict: ...   # a few facts for the stored record
+    def predict(self, window: Window) -> dict[str, np.ndarray]: ...  # site -> (156, 9)
 ```
 
-**Which model is live** is configuration, not code:
+A site a model cannot forecast (weather missing, say) is left out of its answer, and the next model
+in the order issues it. A model that fails to load or raises is recorded in the day's record, and
+the same happens.
+
+**Which model is live** is configuration, not code (`config.toml`, read by `rfl.config.Live`):
 
 ```toml
 [live]
-solar = "chronos2"           # later "chronos2_ft", if it wins on validation
-wind_onshore = "chronos2"
+pv = "chronos2"              # the model issued, per technology
+wind = "chronos2"
+baselines = ["lightgbm", "persistence"]   # run every day too; the fallbacks, in this order
 
-[models.chronos2]
-class = "Chronos2"
-checkpoint = "amazon/chronos-2"
-
-[models.chronos2_ft]
-class = "Chronos2"
-checkpoint = "amazon/chronos-2"
-adapter = "hf://<user>/rfl-chronos2-lora/{asset_type}"
+[models.chronos2_ft]         # phase 5: the same class with a LoRA adapter per technology
+kind = "chronos2"
+adapters = { pv = "data/models/chronos2_ft/pv.pt", wind = "data/models/chronos2_ft/wind.pt" }
 ```
 
-Zero-shot and fine-tuned are the same class: the fine-tuned one only adds an adapter. LightGBM and
-persistence implement the same contract (today they have two different `predict` signatures; phase 3
-unifies them).
+`lightgbm`, `persistence` and `chronos2` (zero-shot) are built in. Zero-shot and fine-tuned are the
+same class; the fine-tuned one only adds adapters. Chronos-2 gets exactly the backtest's inputs (7
+days of context, the technology's weather columns, sun position, time of day), so its live scores
+compare with its backtest scores.
+
+Done 2026-12-18: the interface, LightGBM and persistence on it, the `Chronos2` model and the
+`[live]` settings. `config.toml` still names LightGBM as live: Chronos-2 needs torch, which this
+development machine cannot install, so it goes live once the replay has run it elsewhere (phase 3).
 
 ---
 
