@@ -123,3 +123,18 @@ def test_replay_inputs_need_every_folder(tmp_path):
         (tmp_path / d).mkdir(parents=True)
     (tmp_path / "standard/mastr/20261218/capacity_daily.parquet").write_bytes(b"")  # without units.parquet
     assert [dest for _, dest in jobs.replay_files(tmp_path)] == ["raw/smard", "raw/openmeteo", "models/lightgbm", "standard/mastr/20261218"]
+
+
+def test_finetune_queues_chronos2(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(launch, "main", lambda argv: calls.append(argv) or f"task{len(calls)}")
+    state_path = tmp_path / "jobs.json"
+    jobs.save_state({"dataset_id": "ds1", "tasks": []}, state_path)
+    jobs.main(["finetune", "--queue", "gpu", "--state", str(state_path)])
+    jobs.main(["finetune", "--queue", "gpu", "--seed", "1", "--state", str(state_path)])
+    assert calls[0] == ["--job", "finetune", "--queue", "gpu", "--dataset-id", "ds1", "--model", "chronos2"]
+    assert calls[1][-3:] == ["--", "--seed", "1"]
+    assert [(t["job"], t["model"], t["seed"]) for t in json.loads(state_path.read_text())["tasks"]] == [
+        ("finetune", "chronos2", None), ("finetune", "chronos2", 1)]
+    name, _ = launch.task_spec("finetune", "chronos2", "both", [])
+    assert name == "finetune chronos2 both seed=42"

@@ -1,6 +1,6 @@
 """Run phase 2's backtest: training and GPU work on ClearML, the rest here (README 5).
 
-No model is fine-tuned in this project. Steps; each records what it did in data/backtest/jobs.json:
+Steps; each records what it did in data/backtest/jobs.json:
 
     upload     data/benchmark -> a ClearML dataset (again after every rebuild)
     local      persistence for val and test (a rule, nothing is trained: runs here in seconds)
@@ -10,6 +10,9 @@ No model is fine-tuned in this project. Steps; each records what it did in data/
                dataset's weather. The weights are the refit of the newest finished task in that
                benchmark's ClearML project (--source-project) that holds them.
     lgbm       queue LightGBM (CPU)
+    finetune   queue the LoRA fine-tuning of Chronos-2 on this data (phase 5, rfl.core.finetune): one
+               run per learning rate on the train year, the best chosen on the val year, then the
+               refit on both; with weather. The refit weights go live if it beats LightGBM.
     replay-upload  the replay's inputs (SMARD, weather, daily capacity, trained LightGBM) -> a ClearML dataset
     replay     queue the replay (rfl.live.replay) with --live (default chronos2), --device, --threads
     fetch      download the results of every finished task into data/predictions
@@ -23,6 +26,7 @@ docs/results.md. The agent clones the pushed commit, so commit and push before q
     python -m rfl.backtest.jobs zeroshot --queue v100-1
     python -m rfl.backtest.jobs transfer --queue v100-1
     python -m rfl.backtest.jobs lgbm --queue default
+    python -m rfl.backtest.jobs finetune --queue v100-1
     python -m rfl.backtest.jobs fetch
     python -m rfl.backtest.jobs replay-upload
     python -m rfl.backtest.jobs replay --queue v100-1 --device cpu --threads 2
@@ -132,6 +136,14 @@ def cmd_lgbm(state: dict[str, Any], args: argparse.Namespace) -> None:
     queue(state, args, "lgbm")
 
 
+FINETUNE_MODEL = "chronos2"  # README phase 5: only Chronos-2 is fine-tuned
+
+
+def cmd_finetune(state: dict[str, Any], args: argparse.Namespace) -> None:
+    extra = ["--seed", str(args.seed)] if args.seed is not None else []
+    queue(state, args, "finetune", FINETUNE_MODEL, extra, seed=args.seed)
+
+
 def cmd_transfer(state: dict[str, Any], args: argparse.Namespace) -> None:
     for m in args.models:
         src = source_tasks(args.source_project, m)
@@ -205,7 +217,7 @@ def cmd_status(state: dict[str, Any], args: argparse.Namespace) -> None:
 
 
 COMMANDS = {"upload": cmd_upload, "local": cmd_local, "zeroshot": cmd_zeroshot, "transfer": cmd_transfer,
-            "lgbm": cmd_lgbm, "fetch": cmd_fetch, "status": cmd_status, "replay-upload": cmd_replay_upload, "replay": cmd_replay}
+            "lgbm": cmd_lgbm, "finetune": cmd_finetune, "fetch": cmd_fetch, "status": cmd_status, "replay-upload": cmd_replay_upload, "replay": cmd_replay}
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -216,6 +228,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--source-project", default=SOURCE_PROJECT, help="transfer: ClearML project holding the earlier weights")
     p.add_argument("--force", action="store_true", help="fetch: download again, overwriting local files")
     p.add_argument("--dry-run", action="store_true", help="print what would be queued, queue nothing")
+    p.add_argument("--seed", type=int, default=None, help="finetune: another seed than the default")
     p.add_argument("--live", default="chronos2", help="replay: the live model for the run")
     p.add_argument("--device", default=None, help="replay: cpu or cuda (default: cuda if available)")
     p.add_argument("--threads", type=int, default=None, help="replay: torch CPU threads, e.g. 2 as on a GitHub runner")
@@ -227,7 +240,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> None:
     args = build_parser().parse_args(argv)
-    if args.command in ("zeroshot", "transfer", "lgbm", "replay") and not args.queue:
+    if args.command in ("zeroshot", "transfer", "lgbm", "finetune", "replay") and not args.queue:
         raise SystemExit(f"{args.command} needs --queue")
     COMMANDS[args.command](load_state(args.state), args)
 

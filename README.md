@@ -398,6 +398,8 @@ end.
 - LoRA fine-tuning of Chronos-2 on this dataset, with weather, as a ClearML job (`rfl.core.finetune`,
   the same code as `rfb`): train on 2024, choose the number of steps on 2025, then refit on
   2024–2025 with those steps. Solar and wind get one adapter each.
+  `python -m rfl.backtest.jobs finetune --queue v100-1`; `jobs fetch` then puts the predictions in
+  `data/predictions` and the refit adapters in `data/finetune`.
 - Scored like phase 2: it is added to `results.md` next to zero-shot, with the Diebold-Mariano test
   against it.
 - The adapter is published on the Hugging Face Hub with its training settings, code commit and data
