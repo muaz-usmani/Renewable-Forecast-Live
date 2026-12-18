@@ -9,6 +9,7 @@ rfl.core.zeroshot (e.g. -- --batch-size 8, or -- --covariates yes --split test).
     .venv\\Scripts\\python -m rfl.core.remote.launch --job zeroshot --model tirex2 --queue <queue> --dataset-id <id> -- --covariates yes
     .venv\\Scripts\\python -m rfl.core.remote.launch --model chronos2 --queue <queue> --dataset-id <id> -- --seed 1
     .venv\\Scripts\\python -m rfl.core.remote.launch --job lgbm --queue <cpu queue> --dataset-id <id>
+    .venv\\Scripts\\python -m rfl.core.remote.launch --job replay --queue <queue> --dataset-id <inputs id> -- --live chronos2
 
 rfl.backtest.jobs queues all of phase 2's runs with this module.
 """
@@ -24,7 +25,8 @@ import tomllib
 from rfl.core.remote import PROJECT, ROOT
 
 REMOTE_SCRIPTS = {"finetune": "src/rfl/core/remote/task.py", "zeroshot": "src/rfl/core/remote/zeroshot_task.py",
-                  "lgbm": "src/rfl/core/remote/lgbm_task.py", "transfer": "src/rfl/core/remote/transfer_task.py"}
+                  "lgbm": "src/rfl/core/remote/lgbm_task.py", "transfer": "src/rfl/core/remote/transfer_task.py",
+                  "replay": "src/rfl/core/remote/replay_task.py"}
 MODELS = ["chronos2", "t0", "tirex2"]  # TTM-R3 needs its own environment (README)
 # PyTorch >= 2.8 for tirex-2 (chronos-forecasting 3 needs >= 2.7). CUDA 12.6 builds still
 # run on V100 (Volta); the CUDA 12.8 builds of PyTorch >= 2.8 do not.
@@ -67,6 +69,15 @@ def zeroshot_overrides(model: str, extra: list[str]) -> list[tuple[str, str]]:
 
 def task_spec(job: str, model: str | None, tech: str, extra: list[str]) -> tuple[str, list[tuple[str, str]]]:
     """The task name and its ClearML Args (without the dataset id)."""
+    if job == "replay":
+        if model or tech != "both":
+            raise SystemExit("--job replay takes no --model or --tech; give the replay's own arguments after --, e.g. -- --live chronos2")
+        from rfl.live.replay import build_parser as rp_parser
+
+        parser = rp_parser()
+        defaults, given = vars(parser.parse_args([])), vars(parser.parse_args(extra))
+        name = f"replay live={given['live'] or 'config'} device={given['device'] or 'auto'} threads={given['threads'] or 'all'}"
+        return name, [(k, str(v)) for k, v in given.items() if v != defaults[k]]
     if job == "lgbm":
         if model or tech != "both" or extra:
             raise SystemExit("--job lgbm takes no --model, --tech or extra arguments")
@@ -149,7 +160,7 @@ def main(argv: list[str] | None = None) -> str | None:
     spec = dict(
         project_name=PROJECT,
         task_name=task_name,
-        task_type="inference" if args.job in ("zeroshot", "transfer") else "training",
+        task_type="inference" if args.job in ("zeroshot", "transfer", "replay") else "training",
         repo=git_info["repo"],
         branch=git_info["branch"],
         commit=git_info["commit"],

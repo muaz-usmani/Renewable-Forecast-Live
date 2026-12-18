@@ -40,7 +40,7 @@ def test_task_specs():
 def test_lgbm_job_installs_no_model_packages():
     names = {launch.package_name(r) for r in launch.requirements("lgbm")}
     assert {"lightgbm", "pandas", "clearml"} <= names and not {"chronos-forecasting", "peft"} & names
-    assert set(launch.REMOTE_SCRIPTS) == {"finetune", "zeroshot", "lgbm", "transfer"}
+    assert set(launch.REMOTE_SCRIPTS) == {"finetune", "zeroshot", "lgbm", "transfer", "replay"}
 
 
 def test_queue_records_every_task(tmp_path, monkeypatch):
@@ -89,3 +89,37 @@ def test_transfer_task_spec():
     assert name == "transfer t0" and dict(args) == {"model": "t0", "pv_task": "a", "wind_task": "b"}
     with pytest.raises(SystemExit):
         launch.task_spec("transfer", "t0", "pv", [])
+
+
+def test_replay_task_spec():
+    name, args = launch.task_spec("replay", None, "both", ["--live", "chronos2", "--device", "cpu", "--threads", "2"])
+    assert name == "replay live=chronos2 device=cpu threads=2"
+    assert dict(args) == {"live": "chronos2", "device": "cpu", "threads": "2"}
+    assert "replay" in launch.REMOTE_SCRIPTS and any("chronos" in r for r in launch.requirements("replay"))
+    with pytest.raises(SystemExit, match="no --model"):
+        launch.task_spec("replay", "chronos2", "both", [])
+
+
+def test_replay_queues_with_its_own_dataset(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(launch, "main", lambda argv: calls.append(argv) or "task1")
+    state_path = tmp_path / "jobs.json"
+    jobs.save_state({"dataset_id": "bench", "tasks": []}, state_path)
+    with pytest.raises(SystemExit, match="replay-upload"):
+        jobs.main(["replay", "--queue", "gpu", "--state", str(state_path)])
+    jobs.save_state({"dataset_id": "bench", "replay_dataset_id": "inputs", "tasks": []}, state_path)
+    jobs.main(["replay", "--queue", "gpu", "--device", "cpu", "--threads", "2", "--state", str(state_path)])
+    assert calls[0] == ["--job", "replay", "--queue", "gpu", "--dataset-id", "inputs",
+                        "--", "--live", "chronos2", "--out", "data/replay_chronos2", "--device", "cpu", "--threads", "2"]
+    t = json.loads(state_path.read_text())["tasks"][0]
+    assert (t["job"], t["dataset_id"], t["live"], t["device"], t["threads"]) == ("replay", "inputs", "chronos2", "cpu", 2)
+
+
+def test_replay_inputs_need_every_folder(tmp_path):
+    (tmp_path / "raw" / "smard").mkdir(parents=True)
+    with pytest.raises((SystemExit, FileNotFoundError)):
+        jobs.replay_files(tmp_path)
+    for d in ("raw/openmeteo", "models/lightgbm", "standard/mastr/20261218"):
+        (tmp_path / d).mkdir(parents=True)
+    (tmp_path / "standard/mastr/20261218/capacity_daily.parquet").write_bytes(b"")  # without units.parquet
+    assert [dest for _, dest in jobs.replay_files(tmp_path)] == ["raw/smard", "raw/openmeteo", "models/lightgbm", "standard/mastr/20261218"]

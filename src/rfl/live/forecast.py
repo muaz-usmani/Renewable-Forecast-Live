@@ -31,6 +31,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import time
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -137,6 +138,7 @@ def issue(day: date, inp: Inputs, models: live_models.ModelSet, mode: str = "liv
     ok = available(issues)
     series = window_series(inp, gen_cut, day)
     frames, sites_record, model_errors = [], [], []
+    seconds: dict[str, dict[str, float]] = {}
     for window in windows(series, day):
         order = models.models.get(window.asset_type, [])
         names = [m.name for m in order]
@@ -144,11 +146,13 @@ def issue(day: date, inp: Inputs, models: live_models.ModelSet, mode: str = "liv
         for m in order:
             if not all(ok[n] for n in m.needs):
                 continue
+            t = time.monotonic()
             try:
                 results[m.name] = m.predict(window)
             except Exception as e:  # recorded; the next model in the order issues the day
                 log.exception("%s failed for %s", m.name, window.asset_type)
                 model_errors.append({"asset_type": window.asset_type, "model": m.name, "error": f"{type(e).__name__}: {e}"})
+            seconds.setdefault(window.asset_type, {})[m.name] = round(time.monotonic() - t, 3)
         versions = {m.name: m.version for m in order}
         for site in window.sites():
             horizon = window.horizon(site)
@@ -175,7 +179,7 @@ def issue(day: date, inp: Inputs, models: live_models.ModelSet, mode: str = "liv
         "sites": sorted(sites_record, key=lambda r: str(r["site"])),
         "models": {a: [{"name": m.name, "version": m.version, "role": "live" if k == 0 else "baseline", **m.summary()}
                        for k, m in enumerate(order)] for a, order in models.models.items()},
-        "models_failed_to_load": models.failed, "model_errors": model_errors,
+        "models_failed_to_load": models.failed, "model_errors": model_errors, "model_seconds": seconds,
     }
     return forecasts, record
 

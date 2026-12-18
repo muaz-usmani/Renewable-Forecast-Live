@@ -10,6 +10,8 @@ No model is fine-tuned in this project. Steps; each records what it did in data/
                dataset's weather. The weights are the refit of the newest finished task in that
                benchmark's ClearML project (--source-project) that holds them.
     lgbm       queue LightGBM (CPU)
+    replay-upload  the replay's inputs (SMARD, weather, daily capacity, trained LightGBM) -> a ClearML dataset
+    replay     queue the replay (rfl.live.replay) with --live (default chronos2), --device, --threads
     fetch      download the results of every finished task into data/predictions
     status     the state of every recorded task
 
@@ -22,6 +24,8 @@ docs/results.md. The agent clones the pushed commit, so commit and push before q
     python -m rfl.backtest.jobs transfer --queue v100-1
     python -m rfl.backtest.jobs lgbm --queue default
     python -m rfl.backtest.jobs fetch
+    python -m rfl.backtest.jobs replay-upload
+    python -m rfl.backtest.jobs replay --queue v100-1 --device cpu --threads 2
 """
 
 from __future__ import annotations
@@ -54,14 +58,18 @@ def now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
+REPLAY_INPUTS = ("raw/smard", "raw/openmeteo", "models/lightgbm")  # under data/; plus the daily capacity
+
+
 def queue(state: dict[str, Any], args: argparse.Namespace, job: str, model: str | None = None, extra: list[str] | None = None,
-          **record: Any) -> None:
+          dataset_key: str = "dataset_id", **record: Any) -> None:
     """Queue one run with rfl.core.remote.launch and record its task id."""
     from rfl.core.remote import launch
 
-    if not state.get("dataset_id"):
-        raise SystemExit("no dataset id: run `python -m rfl.backtest.jobs upload` first")
-    argv = ["--job", job, "--queue", args.queue, "--dataset-id", state["dataset_id"]]
+    if not state.get(dataset_key):
+        upload = "replay-upload" if dataset_key == "replay_dataset_id" else "upload"
+        raise SystemExit(f"no dataset id: run `python -m rfl.backtest.jobs {upload}` first")
+    argv = ["--job", job, "--queue", args.queue, "--dataset-id", state[dataset_key]]
     argv += ["--model", model] if model else []
     argv += ["--", *extra] if extra else []
     if args.dry_run:
@@ -69,7 +77,7 @@ def queue(state: dict[str, Any], args: argparse.Namespace, job: str, model: str 
     task_id = launch.main(argv)
     if task_id:
         state["tasks"].append({"id": task_id, "job": job, "model": model, "queue": args.queue,
-                               "dataset_id": state["dataset_id"], "queued": now(), "fetched": None, **record})
+                               "dataset_id": state[dataset_key], "queued": now(), "fetched": None, **record})
         save_state(state, args.state)
 
 
@@ -131,6 +139,45 @@ def cmd_transfer(state: dict[str, Any], args: argparse.Namespace) -> None:
         queue(state, args, "transfer", m, ["--pv-task", src["pv"], "--wind-task", src["wind"]], weights_from=src)
 
 
+def replay_files(root: Path = Path("data")) -> list[tuple[Path, str]]:
+    """(local folder or file, path in the dataset) for the replay's inputs; refuses if one is missing."""
+    from rfl.ingest import capacity
+
+    out = [(root / d, d) for d in REPLAY_INPUTS]
+    cap = capacity.path(root / "standard" / "mastr")
+    out.append((cap, cap.relative_to(root).parent.as_posix()))
+    missing = [str(p) for p, _ in out if not p.exists()]
+    if missing:
+        raise SystemExit(f"missing {missing}: run python -m rfl.rebuild, and python -m rfl.live.replay once (trains LightGBM)")
+    return out
+
+
+def cmd_replay_upload(state: dict[str, Any], args: argparse.Namespace) -> None:
+    from clearml import Dataset
+
+    from rfl.core.remote import PROJECT
+
+    files = replay_files()
+    ds = Dataset.create(dataset_name="replay inputs", dataset_project=PROJECT,
+                        description="rfl.live.replay inputs: " + ", ".join(d for _, d in files))
+    for path, dest in files:
+        ds.add_files(path, dataset_path=dest)
+    ds.upload()
+    ds.finalize()
+    state["replay_dataset_id"] = str(ds.id)
+    state["replay_dataset_uploaded"] = now()
+    save_state(state, args.state)
+    print(f"Recorded replay inputs {ds.id} in {args.state}")
+
+
+def cmd_replay(state: dict[str, Any], args: argparse.Namespace) -> None:
+    extra = ["--live", args.live, "--out", f"data/replay_{args.live}"]
+    extra += ["--device", args.device] if args.device else []
+    extra += ["--threads", str(args.threads)] if args.threads else []
+    queue(state, args, "replay", None, extra, dataset_key="replay_dataset_id", live=args.live, device=args.device,
+          threads=args.threads)
+
+
 def cmd_fetch(state: dict[str, Any], args: argparse.Namespace) -> None:
     from clearml import Task
 
@@ -158,7 +205,7 @@ def cmd_status(state: dict[str, Any], args: argparse.Namespace) -> None:
 
 
 COMMANDS = {"upload": cmd_upload, "local": cmd_local, "zeroshot": cmd_zeroshot, "transfer": cmd_transfer,
-            "lgbm": cmd_lgbm, "fetch": cmd_fetch, "status": cmd_status}
+            "lgbm": cmd_lgbm, "fetch": cmd_fetch, "status": cmd_status, "replay-upload": cmd_replay_upload, "replay": cmd_replay}
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -169,6 +216,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--source-project", default=SOURCE_PROJECT, help="transfer: ClearML project holding the earlier weights")
     p.add_argument("--force", action="store_true", help="fetch: download again, overwriting local files")
     p.add_argument("--dry-run", action="store_true", help="print what would be queued, queue nothing")
+    p.add_argument("--live", default="chronos2", help="replay: the live model for the run")
+    p.add_argument("--device", default=None, help="replay: cpu or cuda (default: cuda if available)")
+    p.add_argument("--threads", type=int, default=None, help="replay: torch CPU threads, e.g. 2 as on a GitHub runner")
     p.add_argument("--data", type=Path, default=Path("data/benchmark"))
     p.add_argument("--predictions", type=Path, default=Path("data/predictions"))
     p.add_argument("--state", type=Path, default=STATE)
@@ -177,7 +227,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> None:
     args = build_parser().parse_args(argv)
-    if args.command in ("zeroshot", "transfer", "lgbm") and not args.queue:
+    if args.command in ("zeroshot", "transfer", "lgbm", "replay") and not args.queue:
         raise SystemExit(f"{args.command} needs --queue")
     COMMANDS[args.command](load_state(args.state), args)
 

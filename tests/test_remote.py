@@ -85,4 +85,4 @@ def test_finetune_overrides_only_non_defaults():
 def test_zeroshot_overrides_only_non_defaults():
     pairs = dict(launch.zeroshot_overrides("tirex2", ["--covariates", "yes", "--batch-size", "64"]))
     assert pairs == {"model": "tirex2", "covariates": "yes", "batch_size": "64"}
-    assert set(launch.REMOTE_SCRIPTS) == {"finetune", "zeroshot", "lgbm", "transfer"}
+    assert set(launch.REMOTE_SCRIPTS) == {"finetune", "zeroshot", "lgbm", "transfer", "replay"}

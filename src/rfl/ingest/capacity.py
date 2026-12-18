@@ -73,7 +73,8 @@ def daily(units: pd.DataFrame, start: date = START, end: date | None = None, lag
 
 
 def path(out_dir: Path = mastr.OUT_DIR, export: str | None = None) -> Path:
-    dirs = sorted(p for p in out_dir.glob("*") if (p / "units.parquet").exists())
+    # an extracted export, or only its daily capacity (as in the replay's ClearML dataset)
+    dirs = sorted(p for p in out_dir.glob("*") if (p / "units.parquet").exists() or (p / "capacity_daily.parquet").exists())
     if not dirs:
         raise FileNotFoundError(f"no extracted export in {out_dir}")
     return (out_dir / export if export else dirs[-1]) / "capacity_daily.parquet"

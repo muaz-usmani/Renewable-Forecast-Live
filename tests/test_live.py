@@ -268,3 +268,22 @@ def test_build_loads_the_configured_models_and_records_failures(tiny_lgbm, tmp_p
     monkeypatch.setattr(models, "load_chronos2", lambda spec, a, device, cache: models.Chronos2(a, FakeChronos(), name=spec.name))
     built = models.build(live, ["pv"], root=tmp_path)
     assert [m.name for m in built.models["pv"]] == ["chronos2", "lightgbm", "persistence"] and not built.failed
+
+
+def test_issue_records_each_models_time_and_replay_sums_it(tiny_models):
+    from rfl.live import replay
+
+    _, rec = fc.issue(DAY, inputs(), tiny_models)
+    assert set(rec["model_seconds"]) == {"pv", "wind"} and set(rec["model_seconds"]["pv"]) == {"lightgbm", "persistence"}
+    t = replay.timing([rec, rec], 3.0)
+    assert t["days"] == 2 and t["per_day"]["lightgbm pv"]["total"] == round(2 * rec["model_seconds"]["pv"]["lightgbm"], 1)
+
+
+def test_replay_live_override():
+    from rfl.live import replay
+
+    live = replay.live_settings("chronos2")
+    assert live.models == {"pv": "chronos2", "wind": "chronos2"} and [m.name for m in live.order("pv")][0] == "chronos2"
+    assert replay.live_settings(None).models["pv"] == "lightgbm"
+    with pytest.raises(SystemExit, match="not a configured model"):
+        replay.live_settings("chronos3")
