@@ -1,10 +1,12 @@
-"""A self-contained HTML page of stored forecasts and their scores (the replay's report).
+"""An HTML page of stored forecasts and their scores (the daily job's index.html, the replay's report).
 
-One chart per site over the issue days: the actual value, the issued (live) model's median and
-10-90 % band, and the other models' medians; a crosshair with the values on hover. Tables: run
-steps, scores per technology and model, scores per site, and what happened on each issue day
-(issued model, fallback level, check problems). Values are % of installed capacity. No external
-files or scripts: the page opens offline.
+One interactive chart per site over the delivery days (Plotly): the actual value, the issued
+model's median and 10-90 % band, and every model's median. Click a legend entry to hide or show
+it (double-click: only that one), drag to zoom, double-click to zoom out; hovering lists every
+value at that time. Days forecast as backfill (made later, not live) are shaded and labelled.
+Tables: run steps, scores per technology and model, scores per site, and what happened on each
+issue day (made live or as backfill, issued model, fallback level, check problems). Values are %
+of installed capacity. The charts need plotly.js from its CDN (PLOTLY_JS); the tables do not.
 """
 
 from __future__ import annotations
@@ -19,12 +21,11 @@ import pandas as pd
 from rfl.core import dataset as ds
 from rfl.live import score as live_score
 
-W, H = 960, 240
-PAD = {"l": 44, "r": 12, "t": 12, "b": 26}
+PLOTLY_JS = "https://cdn.plot.ly/plotly-2.35.2.min.js"
+CHART_HEIGHT = 340
 NAMES = {"crps": "CRPS", "mae": "MAE of median", "bias": "bias of median", "inside_80": "inside 10–90 %",
          "site_days_without_forecast": "site-days without forecast"}
-MODEL_COLOR = {"lightgbm": "var(--series-1)", "persistence": "var(--series-2)", "chronos2": "var(--series-3)",
-               "chronos2_ft": "var(--series-4)"}
+MODEL_COLOR = {"lightgbm": "--series-1", "persistence": "--series-2", "chronos2": "--series-3", "chronos2_ft": "--series-4"}
 CREDITS = ("Generation: Bundesnetzagentur | SMARD.de · Weather: Open-Meteo.com (DWD ICON-EU) · "
            "Capacity: Marktstammdatenregister, © Bundesnetzagentur, dl-de/by-2-0")
 
@@ -48,33 +49,46 @@ th, td { text-align:left; padding:5px 8px; border-bottom:1px solid var(--grid); 
 td.num, th.num { text-align:right; }
 .ok::before { content:"✓ "; color:var(--good); font-weight:700; } .fail::before { content:"✗ "; color:var(--critical); font-weight:700; }
 .warn::before { content:"! "; color:var(--warning-ink); font-weight:700; }
-.legend { display:flex; gap:18px; flex-wrap:wrap; font-size:13px; color:var(--text-secondary); margin:4px 0 6px; }
-.key { display:inline-block; width:18px; height:0; border-top:2px solid; vertical-align:middle; margin-right:6px; }
-.key.band { height:10px; border:0; opacity:.25; }
-.chart { position:relative; } .chart svg { width:100%; height:auto; display:block; }
-.tip { position:absolute; pointer-events:none; background:var(--surface-1); border:1px solid var(--border); border-radius:6px;
-  padding:6px 8px; font-size:12px; box-shadow:0 2px 8px rgba(0,0,0,.12); display:none; white-space:nowrap; font-variant-numeric:tabular-nums; }
-svg text { fill:var(--text-secondary); font-size:11px; font-family:inherit; }
+.chart { width:100%; min-height:340px; }
 """
 
 JS = """
-document.querySelectorAll('.chart').forEach(function (el) {
-  var d = JSON.parse(el.querySelector('script').textContent), svg = el.querySelector('svg'), tip = el.querySelector('.tip');
-  var line = svg.querySelector('.cross'), n = d.t.length;
-  function show(ev) {
-    var r = svg.getBoundingClientRect(), x = (ev.clientX - r.left) / r.width * d.w;
-    var i = Math.round((x - d.l) / (d.w - d.l - d.r) * (n - 1)); if (i < 0 || i >= n) { hide(); return; }
-    var px = d.l + i / (n - 1) * (d.w - d.l - d.r);
-    line.setAttribute('x1', px); line.setAttribute('x2', px); line.style.display = '';
-    var rows = d.s.map(function (s) { var v = s.v[i]; return '<div><span style="color:' + s.c + '">\\u25CF</span> ' + s.n + ': ' +
-      (v === null ? '\\u2013' : v.toFixed(1) + ' %') + '</div>'; }).join('');
-    if (d.lo && d.lo[i] !== null) rows += '<div class="muted">10\\u201390 %: ' + d.lo[i].toFixed(1) + '\\u2013' + d.hi[i].toFixed(1) + ' %</div>';
-    tip.innerHTML = '<div><b>' + d.t[i] + '</b></div>' + rows; tip.style.display = 'block';
-    var left = (px / d.w) * r.width; tip.style.left = Math.min(left + 12, r.width - tip.offsetWidth) + 'px'; tip.style.top = '8px';
+(function () {
+  var css = getComputedStyle(document.querySelector('.viz-root'));
+  function col(c) { return c.indexOf('--') === 0 ? css.getPropertyValue(c).trim() : c; }
+  function rgba(c, a) {  // a CSS colour (#rrggbb) with opacity a
+    var h = col(c).replace('#', ''); if (h.length !== 6) return col(c);
+    return 'rgba(' + parseInt(h.slice(0, 2), 16) + ',' + parseInt(h.slice(2, 4), 16) + ',' + parseInt(h.slice(4, 6), 16) + ',' + a + ')';
   }
-  function hide() { tip.style.display = 'none'; line.style.display = 'none'; }
-  svg.addEventListener('mousemove', show); svg.addEventListener('mouseleave', hide);
-});
+  document.querySelectorAll('.chart').forEach(function (el) {
+    var d = JSON.parse(el.nextElementSibling.textContent);
+    if (typeof Plotly === 'undefined') { el.textContent = 'The chart needs plotly.js, which did not load.'; return; }
+    var traces = d.traces.map(function (t) {
+      var tr = {x: d.x, y: t.y, name: t.name, type: 'scatter', mode: 'lines', legendgroup: t.group || t.name,
+                showlegend: t.legend !== false, connectgaps: false, hovertemplate: '%{y:.1f} %<extra>' + t.name + '</extra>',
+                line: {color: col(t.color), width: t.width || 1.8, dash: t.dash || 'solid'}};
+      if (t.fill) { tr.fill = 'tonexty'; tr.fillcolor = rgba(t.color, 0.18); tr.line.width = 0; }
+      if (t.edge) { tr.line.width = 0; tr.hoverinfo = 'skip'; tr.hovertemplate = null; }
+      return tr;
+    });
+    var grid = col('--grid'), text = col('--text-secondary');
+    var shapes = d.blocks.map(function (b) {
+      return {type: 'rect', xref: 'x', yref: 'paper', x0: b.x0, x1: b.x1, y0: 0, y1: 1, layer: 'below', line: {width: 0},
+              fillcolor: b.mode === 'live' ? 'rgba(0,0,0,0)' : rgba('--text-secondary', 0.12)};
+    });
+    var notes = d.blocks.map(function (b) {
+      return {xref: 'x', yref: 'paper', x: b.mid, y: 1.0, yanchor: 'bottom', showarrow: false,
+              text: b.mode === 'live' ? 'live' : 'backfill (made later)', font: {size: 11, color: text}};
+    });
+    Plotly.newPlot(el, traces, {
+      height: d.height, margin: {l: 44, r: 12, t: 26, b: 36}, paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)',
+      font: {family: 'system-ui, -apple-system, Segoe UI, sans-serif', size: 12, color: text}, hovermode: 'x unified',
+      legend: {orientation: 'h', y: -0.18, font: {size: 12}}, shapes: shapes, annotations: notes,
+      xaxis: {gridcolor: grid, linecolor: col('--axis'), hoverformat: '%a %d %b %H:%M'},
+      yaxis: {gridcolor: grid, zerolinecolor: col('--axis'), title: {text: '% of capacity', font: {size: 11}}, rangemode: 'tozero'}
+    }, {responsive: true, displaylogo: false, modeBarButtonsToRemove: ['lasso2d', 'select2d']});
+  });
+})();
 """
 
 
@@ -82,87 +96,55 @@ def _esc(x: Any) -> str:
     return html.escape(str(x))
 
 
-def _path(xs: np.ndarray, ys: np.ndarray) -> str:
-    """An SVG path through the points; NaN breaks the line."""
-    parts, pen = [], False
-    for x, y in zip(xs, ys, strict=True):
-        if np.isnan(y):
-            pen = False
-            continue
-        parts.append(f"{'L' if pen else 'M'}{x:.1f},{y:.1f}")
-        pen = True
-    return "".join(parts)
+def _values(s: pd.Series) -> list[float | None]:
+    return [None if pd.isna(v) else round(float(v), 2) for v in s]
 
 
-def _band(xs: np.ndarray, lo: np.ndarray, hi: np.ndarray) -> str:
-    """Closed areas between lo and hi, one per run without NaN."""
-    ok = ~(np.isnan(lo) | np.isnan(hi))
-    out, i = [], 0
-    while i < len(xs):
-        if not ok[i]:
-            i += 1
-            continue
-        j = i
-        while j < len(xs) and ok[j]:
-            j += 1
-        top = "".join(f"{'M' if k == i else 'L'}{xs[k]:.1f},{hi[k]:.1f}" for k in range(i, j))
-        bottom = "".join(f"L{xs[k]:.1f},{lo[k]:.1f}" for k in range(j - 1, i - 1, -1))
-        out.append(top + bottom + "Z")
-        i = j
-    return "".join(out)
+def day_blocks(times: pd.DatetimeIndex, modes: dict[str, str]) -> list[dict[str, str]]:
+    """Runs of delivery days with the same mode (live, backfill), as x ranges in Berlin time."""
+    days = sorted({t.date() for t in times.tz_convert(ds.TZ)})
+    blocks: list[dict[str, Any]] = []
+    for d in days:
+        mode = modes.get(d.isoformat(), "live")
+        if blocks and blocks[-1]["mode"] == mode and blocks[-1]["last"] == d - pd.Timedelta(days=1):
+            blocks[-1]["last"] = d
+        else:
+            blocks.append({"mode": mode, "first": d, "last": d})
+    fmt = "%Y-%m-%d %H:%M"
+    return [{"mode": b["mode"], "x0": pd.Timestamp(b["first"]).strftime(fmt),
+             "x1": (pd.Timestamp(b["last"]) + pd.Timedelta(days=1)).strftime(fmt),
+             "mid": (pd.Timestamp(b["first"]) + (pd.Timestamp(b["last"]) + pd.Timedelta(days=1) - pd.Timestamp(b["first"])) / 2).strftime(fmt)}
+            for b in blocks]
 
 
-def site_chart(site: str, f: pd.DataFrame, act: pd.DataFrame) -> str:
-    """One site's chart over the delivery days: actual, live median + band, other medians."""
+def site_chart(site: str, f: pd.DataFrame, act: pd.DataFrame, modes: dict[str, str] | None = None) -> str:
+    """One site's interactive chart over the delivery days; modes: delivery day -> live or backfill."""
     d = f[(f["site"] == site) & (f["step"] >= ds.LEAD_STEPS)]
     if d.empty:
         return f"<p class='muted'>{_esc(site)}: no forecasts</p>"
     times = pd.DatetimeIndex(sorted(d["time_utc"].unique()))
-    pct = lambda s: s.reindex(times).to_numpy(dtype=float) * 100  # noqa: E731
-    a = act[act["site"] == site].set_index("time_utc")["mw"]
-    cap = d.drop_duplicates("time_utc").set_index("time_utc")["capacity_mw"]
-    actual = pct(a.reindex(times) / cap.reindex(times))
+    cap = d.drop_duplicates("time_utc").set_index("time_utc")["capacity_mw"].reindex(times)
+    a = act[act["site"] == site].drop_duplicates("time_utc").set_index("time_utc")["mw"].reindex(times)
+    pct = lambda s: s.reindex(times) * 100  # noqa: E731
     live = d[d["role"] == "live"].drop_duplicates("time_utc").set_index("time_utc")
-    lo, med, hi = pct(live["q10"]), pct(live["q50"]), pct(live["q90"])
-    live_model = live["model"].mode().iloc[0] if not live.empty else None
-    others = {m: pct(g.drop_duplicates("time_utc").set_index("time_utc")["q50"]) for m, g in d[d["role"] != "live"].groupby("model")}
-    series = [("actual", "var(--actual)", actual)]
-    if live_model:
-        series.append((f"{live_model} (issued)", MODEL_COLOR.get(live_model, "var(--series-1)"), med))
-    series += [(m, MODEL_COLOR.get(m, "var(--text-secondary)"), v) for m, v in others.items() if m != live_model]
-    top = max(10.0, float(np.nanmax([np.nanmax(v) if np.isfinite(v).any() else 0 for _, _, v in series] + [np.nanmax(hi) if np.isfinite(hi).any() else 0])))
-    top = float(np.ceil(top / 10) * 10)
-    n = len(times)
-    xs = PAD["l"] + np.arange(n) / max(n - 1, 1) * (W - PAD["l"] - PAD["r"])
-    y = lambda v: PAD["t"] + (1 - v / top) * (H - PAD["t"] - PAD["b"])  # noqa: E731
-    grid = []
-    for g in np.linspace(0, top, 5):
-        yy = y(g)
-        grid.append(f"<line x1='{PAD['l']}' x2='{W - PAD['r']}' y1='{yy:.1f}' y2='{yy:.1f}' stroke='var(--{'axis' if g == 0 else 'grid'})' stroke-width='1'/>"
-                    f"<text x='{PAD['l'] - 6}' y='{yy + 4:.1f}' text-anchor='end'>{g:.0f}</text>")
-    local = times.tz_convert(ds.TZ)
-    for i in np.flatnonzero((local.hour == 0) & (local.minute == 0)):
-        grid.append(f"<line x1='{xs[i]:.1f}' x2='{xs[i]:.1f}' y1='{PAD['t']}' y2='{H - PAD['b']}' stroke='var(--grid)' stroke-width='1'/>"
-                    f"<text x='{xs[i] + 3:.1f}' y='{H - 8}'>{local[i]:%d %b}</text>")
-    marks = []
-    if live_model:
-        marks.append(f"<path d='{_band(xs, y(lo), y(hi))}' fill='{MODEL_COLOR.get(live_model, 'var(--series-1)')}' fill-opacity='0.18' stroke='none'/>")
-    for name, color, v in reversed(series):
-        width = 2 if name != "actual" else 1.6
-        dash = " stroke-dasharray='5 3'" if name not in ("actual",) and "(issued)" not in name else ""
-        marks.append(f"<path d='{_path(xs, y(v))}' fill='none' stroke='{color}' stroke-width='{width}' stroke-linejoin='round'{dash}/>")
-    data = {"w": W, "l": PAD["l"], "r": PAD["r"], "t": [f"{t:%a %d %b %H:%M}" for t in local],
-            "s": [{"n": n_, "c": c, "v": [None if np.isnan(x) else round(float(x), 2) for x in v]} for n_, c, v in series],
-            "lo": [None if np.isnan(x) else round(float(x), 2) for x in lo] if live_model else None,
-            "hi": [None if np.isnan(x) else round(float(x), 2) for x in hi] if live_model else None}
-    legend = "".join(f"<span><span class='key' style='border-color:{c}'></span>{_esc(n_)}</span>" for n_, c, _ in series)
-    if live_model:
-        legend += f"<span><span class='key band' style='background:{MODEL_COLOR.get(live_model, 'var(--series-1)')}'></span>10–90 % band</span>"
-    svg = (f"<svg viewBox='0 0 {W} {H}' role='img' aria-label='{_esc(site)}: forecast and actual, % of capacity'>"
-           + "".join(grid) + "".join(marks)
-           + f"<line class='cross' y1='{PAD['t']}' y2='{H - PAD['b']}' stroke='var(--text-secondary)' stroke-width='1' style='display:none'/></svg>")
-    return (f"<div class='card'><h3>{_esc(site)}</h3><div class='legend'>{legend}</div>"
-            f"<div class='chart'>{svg}<div class='tip'></div><script type='application/json'>{json.dumps(data)}</script></div></div>")
+    issued = sorted(live["model"].unique())
+    color = MODEL_COLOR.get(issued[0], "--series-1") if len(issued) == 1 else "--series-1"
+    label = f"issued ({', '.join(issued)})"
+    traces: list[dict[str, Any]] = [
+        {"name": "10–90 % band", "y": _values(pct(live["q90"])), "color": color, "group": "band", "edge": True, "legend": False},
+        {"name": "10–90 % band", "y": _values(pct(live["q10"])), "color": color, "group": "band", "fill": True},
+        {"name": label, "y": _values(pct(live["q50"])), "color": color, "width": 2.4},
+    ]
+    for m, g in sorted(d.groupby("model"), key=lambda kv: kv[0]):
+        if issued == [m]:  # the issued line already shows it
+            continue
+        traces.append({"name": f"{m} median", "y": _values(pct(g.drop_duplicates("time_utc").set_index("time_utc")["q50"])),
+                       "color": MODEL_COLOR.get(m, "--text-secondary"), "dash": "dot", "width": 1.4})
+    traces.append({"name": "actual", "y": _values(a / cap * 100), "color": "--actual", "width": 2})
+    data = {"x": [t.strftime("%Y-%m-%d %H:%M") for t in times.tz_convert(ds.TZ)], "traces": traces, "height": CHART_HEIGHT,
+            "blocks": day_blocks(times, modes or {})}
+    return (f"<div class='card'><h3>{_esc(site)}</h3><div class='chart'></div>"
+            f"<script type='application/json'>{json.dumps(data)}</script></div>")
 
 
 def _table(df: pd.DataFrame, pct_cols: tuple[str, ...] = ()) -> str:
@@ -212,7 +194,8 @@ def render(forecasts: pd.DataFrame, records: list[dict[str, Any]], scores: pd.Da
     summary_table = _table(summ.rename(columns=NAMES), pct_named) if not summ.empty else none
     site_table = _table(per_site.rename(columns=NAMES), pct_named) if not per_site.empty else none
     sites = sorted(forecasts["site"].unique()) if not forecasts.empty else []
-    charts = "".join(site_chart(s, forecasts, act) for s in sites)
+    modes = {r["delivery_day"]: r.get("mode", "live") for r in records}
+    charts = "".join(site_chart(s, forecasts, act, modes) for s in sites)
     return f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{_esc(title)}</title><style>{CSS}</style></head><body><div class="viz-root">
 <h1>{_esc(title)}</h1><p class="muted">{_esc(intro)}</p>
@@ -222,6 +205,7 @@ forecast equals its mean absolute error. “inside 10–90 %” should be near 8
 <div class="card">{summary_table}</div>
 <h2>Issue days</h2><div class="card">{days_table}</div>
 <h2>Forecasts against what happened</h2><p class="muted">% of installed capacity, delivery days only (Berlin time on the axis).
-Hover for values.</p>{charts}
+Click a legend entry to hide or show it (double-click: only that one); drag to zoom, double-click the chart to zoom out.
+Shaded days were forecast as backfill, made later with the inputs as known at each cut-off: not live forecasts.</p>{charts}
 <h2>Scores by site</h2><div class="card">{site_table}</div>
-<p class="muted">{_esc(CREDITS)}</p></div><script>{JS}</script></body></html>"""
+<p class="muted">{_esc(CREDITS)}</p></div><script src="{PLOTLY_JS}" charset="utf-8"></script><script>{JS}</script></body></html>"""

@@ -156,10 +156,14 @@ def test_report_renders_every_site(tiny_models):
     f, rec = fc.issue(DAY, inputs(), tiny_models)
     s = score.score(f, [rec], generation())
     page = report.render(f, [rec], s, score.actuals(generation()), "t", "intro", [("forecast", True, "1 day")])
-    assert page.startswith("<!DOCTYPE html>") and page.count("<svg") == 8 and "TenneT_wind_onshore" in page
+    assert page.startswith("<!DOCTYPE html>") and page.count("class='chart'") == 8 and "TenneT_wind_onshore" in page
+    assert report.PLOTLY_JS in page
     for blob in page.split("<script type='application/json'>")[1:]:
         data = json.loads(blob.split("</script>")[0])  # valid JSON: no NaN
-        assert len(data["t"]) == 96 and len(data["s"]) == 3
+        names = [tr["name"] for tr in data["traces"]]
+        assert len(data["x"]) == 96 and all(len(tr["y"]) == 96 for tr in data["traces"])
+        assert names == ["10–90 % band", "10–90 % band", "issued (lightgbm)", "persistence median", "actual"]
+        assert data["blocks"] == [{"mode": "live", "x0": "2024-04-03 00:00", "x1": "2024-04-04 00:00", "mid": "2024-04-03 12:00"}]
     assert "Marktstammdatenregister" in page
 
 
@@ -390,7 +394,10 @@ def test_daily_backfill_weather_and_actuals_are_kept_apart(tiny_lgbm, tmp_path, 
     assert set(s["mode"]) == {"live", "backfill"} and set(s.loc[s["mode"] == "backfill", "issue_day"]) == {"2024-03-31", "2024-04-01"}
     assert set(score.summary(s)["mode"]) == {"live", "backfill"}
     page = (store / "index.html").read_text()
-    assert page.count("backfill (made later)") == 2
+    assert page.count("<td>backfill (made later)</td>") == 2
+    chart = json.loads(page.split("<script type='application/json'>")[1].split("</script>")[0])
+    assert [b["mode"] for b in chart["blocks"]] == ["backfill", "live"]  # 04-01 and 04-02 shaded, 04-03 live
+    assert chart["blocks"][0]["x0"] == "2024-04-01 00:00" and chart["blocks"][0]["x1"] == "2024-04-03 00:00"
     again = daily.run(store, DAY, offline=True, backfill=2)
     steps = dict((n, d) for n, _, d in again.steps)
     assert "0 past days issued" in steps["backfill"] and "0 actuals files written" in steps["inputs"]  # nothing changed
