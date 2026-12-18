@@ -8,14 +8,15 @@ train = 2024
 val = 2025
 test = 2026
 
-# The daily run (README 6.4). Per technology (pv, wind) the model that is issued; the baselines
-# run next to it every day and are the fallbacks, in this order. lightgbm, persistence and
-# chronos2 (zero-shot) are built in; other configurations get a [models.<name>] section.
-# chronos2 goes live once the replay has run it (phase 3); the fine-tuned model of phase 5 adds:
+# The daily run (README 6.4). Per technology (pv, wind) the model that is issued; the others
+# (key "baselines") run next to it every day and are the fallbacks, in this order. lightgbm,
+# persistence and chronos2 (zero-shot) are built in; other configurations get a [models.<name>]
+# section. Decided 2026-12-18: LightGBM stays live and Chronos-2 zero-shot runs alongside (it
+# scored worse in the replay) until the fine-tuned Chronos-2 of phase 5 beats LightGBM. That adds:
 #   [models.chronos2_ft]
 #   kind = "chronos2"
 #   adapters = { pv = "data/models/chronos2_ft/pv.pt", wind = "data/models/chronos2_ft/wind.pt" }
 [live]
 pv = "lightgbm"
 wind = "lightgbm"
-baselines = ["lightgbm", "persistence"]
+baselines = ["chronos2", "persistence"]

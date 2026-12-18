@@ -5,8 +5,8 @@ supervision, scores itself, and shows its forecasts and scores on a public dashb
 the methods and code of Renewable-Forecast-Benchmark (`rfb`), but uses public data only.
 
 This file is the plan, with what is done marked in each phase (section 5). It is a portfolio project:
-changed 2026-12-18 to a slimmer plan: Chronos-2 zero-shot live first, Chronos-2 fine-tuned on SMARD
-later, both run next to two baselines and shown on a dashboard.
+changed 2026-12-18 to a slimmer plan: LightGBM live, Chronos-2 zero-shot alongside, then Chronos-2
+fine-tuned on SMARD, which goes live if it beats LightGBM; all shown on a dashboard.
 
 ---
 
@@ -22,10 +22,10 @@ The project has two parts:
 1. **Backtest:** a fair, leak-free evaluation on 2024–2026. It uses the same protocol as `rfb`, but
    with weather forecasts as they were actually issued (see 3.3). That fixes the benchmark's main
    limitation, scores that were too optimistic.
-2. **Live system:** a daily pipeline that runs the live model next to two baselines, LightGBM and
-   persistence, publishes each forecast before its day starts, scores it, and shows it all on a
-   public dashboard. The live model is Chronos-2: zero-shot first, then Chronos-2 fine-tuned on
-   SMARD (phase 5). Both use weather. Models plug in behind one interface (6.4), so switching is a
+2. **Live system:** a daily pipeline that runs LightGBM (live), Chronos-2 zero-shot and persistence,
+   publishes each forecast before its day starts, scores it, and shows it all on a public dashboard.
+   Chronos-2 fine-tuned on SMARD (phase 5) joins them and goes live if it beats LightGBM. All models
+   except persistence use weather. Models plug in behind one interface (6.4), so switching is a
    one-line change to `config.toml`.
 
 Serving, cost measurements, retraining and offshore wind are optional extras (phase 6).
@@ -305,9 +305,11 @@ SMARD publishes at 09:00.
 
 ### Phase 2: Backtest (a few days)
 
-Changed 2026-12-18: **the live model is Chronos-2, chosen up front**, not picked from a field of
-models. The backtest measures it against the baselines; there is no selection step and no
-with-or-without-weather experiment: every model uses weather.
+Changed 2026-12-18: **Chronos-2 is the model this project is about**, chosen up front, not picked
+from a field of models. The backtest measures it against LightGBM and persistence; there is no
+selection step and no with-or-without-weather experiment: every model uses weather.
+Decided 2026-12-18, after the replay (phase 3): **LightGBM stays live**, Chronos-2 zero-shot runs
+alongside until the fine-tuned Chronos-2 (phase 5) beats LightGBM.
 
 - Persistence and LightGBM (CPU, minutes).
 - Chronos-2 zero-shot, with weather (GPU, on ClearML).
@@ -346,12 +348,14 @@ python -m rfl.core.report                                             # docs/res
 - **Steps:** download (SMARD, Open-Meteo) → check → build inputs → forecast with the live model,
   LightGBM and persistence, all through the model interface (6.4) → store → publish (commit to the
   public data branch, 6.3).
-- **Plug Chronos-2 in:** the `Chronos2` model class behind the interface is done (6.4). Left: run
-  the replay with it (it needs torch, so not on this machine), measure its time on CPU, then set
-  `pv` and `wind` to `chronos2` in `config.toml` [live]. LightGBM is live until then.
+- **Plug Chronos-2 in:** done 2026-12-18. The replay ran it on ClearML (`rfl.backtest.jobs replay`):
+  every site issued on all 14 days, about 10 s to load and 12 s per day for both technologies on
+  2 CPU threads, so the free runner is enough. It scored worse than LightGBM on those days (CRPS
+  1.20 against 0.82 % for solar, 6.28 against 3.85 % for wind; the backtest's own Chronos-2 run
+  ranks the same), so LightGBM stays live and Chronos-2 runs alongside.
 - **Fallbacks, in order:**
-  1. The live model (Chronos-2, with weather).
-  2. LightGBM (also needs weather).
+  1. LightGBM, the live model (needs weather).
+  2. Chronos-2 zero-shot (also needs weather).
   3. Persistence (needs only generation; used when weather is missing).
 
   Each stored forecast records which level produced it. A day without any forecast counts as a
@@ -401,7 +405,8 @@ end.
 - It is a second configuration of the same `Chronos2` class (zero-shot plus an adapter path), so the
   daily run needs no new code.
 - From the day it is ready it runs daily next to zero-shot. It becomes the live model, by a pull
-  request changing `config.toml`, if it beats zero-shot on the 2025 validation year.
+  request changing `config.toml`, if it beats LightGBM (the live model) on the 2025 validation
+  year, with the Diebold-Mariano test.
 
 **Done when:** the fine-tuned model's scores are in `results.md`, it runs daily, and the dashboard
 shows it next to zero-shot.
@@ -485,9 +490,9 @@ the same happens.
 
 ```toml
 [live]
-pv = "chronos2"              # the model issued, per technology
-wind = "chronos2"
-baselines = ["lightgbm", "persistence"]   # run every day too; the fallbacks, in this order
+pv = "lightgbm"              # the model issued, per technology
+wind = "lightgbm"
+baselines = ["chronos2", "persistence"]   # run every day too; the fallbacks, in this order
 
 [models.chronos2_ft]         # phase 5: the same class with a LoRA adapter per technology
 kind = "chronos2"
@@ -500,8 +505,8 @@ days of context, the technology's weather columns, sun position, time of day), s
 compare with its backtest scores.
 
 Done 2026-12-18: the interface, LightGBM and persistence on it, the `Chronos2` model and the
-`[live]` settings. `config.toml` still names LightGBM as live: Chronos-2 needs torch, which this
-development machine cannot install, so it goes live once the replay has run it elsewhere (phase 3).
+`[live]` settings. When the fine-tuned model wins, `pv` and `wind` change to `chronos2_ft`. On a
+machine without torch Chronos-2 cannot load; the run records that and issues with the others.
 
 ---
 
