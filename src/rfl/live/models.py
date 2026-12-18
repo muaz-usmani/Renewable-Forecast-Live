@@ -1,4 +1,4 @@
-"""The models the daily run uses, until the registry of phase 4 replaces this module.
+"""The models the daily run uses: the live model chosen in phase 2, LightGBM and persistence.
 
 - lightgbm: rfb's LightGBM, trained as the live model will be: the number of rounds per quantile
   is chosen by early stopping on the val year (trained on the train year), then the model is
