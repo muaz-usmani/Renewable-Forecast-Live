@@ -11,12 +11,16 @@ test = 2026
 # The daily run (README 6.4). Per technology (pv, wind) the model that is issued; the others
 # (key "baselines") run next to it every day and are the fallbacks, in this order. lightgbm,
 # persistence and chronos2 (zero-shot) are built in; other configurations get a [models.<name>]
-# section. Decided 2026-12-18: LightGBM stays live and Chronos-2 zero-shot runs alongside (it
-# scored worse in the replay) until the fine-tuned Chronos-2 of phase 5 beats LightGBM. That adds:
-#   [models.chronos2_ft]
-#   kind = "chronos2"
-#   adapters = { pv = "data/models/chronos2_ft/pv.pt", wind = "data/models/chronos2_ft/wind.pt" }
+# section. Decided 2026-12-18, on the 2026 test year (README phase 5): the fine-tuned Chronos-2
+# beats LightGBM for solar (CRPS 1.92 against 2.06 %) but not for wind (3.94 against 3.47 %), so
+# it is live for solar and LightGBM for wind. Every model runs for both technologies.
+# The adapters are the phase 5 refit (data/finetune, from `jobs fetch`); until a machine has them,
+# chronos2_ft does not load, the record says so, and the next model in the order issues.
 [live]
-pv = "lightgbm"
+pv = "chronos2_ft"
 wind = "lightgbm"
-baselines = ["chronos2", "persistence"]
+baselines = ["lightgbm", "chronos2_ft", "chronos2", "persistence"]
+
+[models.chronos2_ft]
+kind = "chronos2"
+adapters = { pv = "data/finetune/models/chronos2_pv_refit.pt", wind = "data/finetune/models/chronos2_wind_refit.pt" }
