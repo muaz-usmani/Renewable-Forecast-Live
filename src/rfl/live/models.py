@@ -23,6 +23,7 @@ hash of that information, so a retrained model gets a new version.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import logging
@@ -254,6 +255,47 @@ def resolve_adapter(ref: str) -> Path:
 
     repo, filename, revision = hf
     return Path(hf_hub_download(repo, filename, revision=revision))
+
+
+CHRONOS2_CHECKPOINT = "amazon/chronos-2"
+
+
+def prefetch(live: config.Live, asset_types: list[str], retries: int = 3, wait_s: float = 30.0,
+             sleep: Callable[[float], None] = time.sleep) -> list[str]:
+    """Download the Hugging Face files the configured models need into the local cache, each with
+    retries, so a brief Hub outage does not leave a model unloaded. Raises after the last try."""
+    wanted: list[tuple[str, Callable[[], Any]]] = []
+    seen: set[str] = set()
+    for a in asset_types:
+        for spec in live.order(a):
+            if spec.kind != "chronos2":
+                continue
+            if CHRONOS2_CHECKPOINT not in seen:
+                seen.add(CHRONOS2_CHECKPOINT)
+
+                def base() -> Any:
+                    from huggingface_hub import snapshot_download
+
+                    return snapshot_download(CHRONOS2_CHECKPOINT)
+
+                wanted.append((CHRONOS2_CHECKPOINT, base))
+            ref = spec.adapters.get(a)
+            if ref and parse_hf(ref) and ref not in seen:
+                seen.add(ref)
+                wanted.append((ref, functools.partial(resolve_adapter, ref)))
+    done = []
+    for name, fetch in wanted:
+        for attempt in range(1, retries + 1):
+            try:
+                fetch()
+                done.append(name if attempt == 1 else f"{name} (try {attempt})")
+                break
+            except Exception as e:
+                if attempt == retries:
+                    raise RuntimeError(f"{name}: {type(e).__name__}: {e}") from e
+                log.warning("%s: %s; trying again in %.0f s", name, e, wait_s * attempt)
+                sleep(wait_s * attempt)
+    return done
 
 
 def load_chronos2(spec: config.ModelSpec, asset_type: str, device: str | None = None,

@@ -159,6 +159,14 @@ def _values(s: pd.Series) -> list[float | None]:
     return [None if pd.isna(v) else round(float(v), 2) for v in s]
 
 
+def berlin(ts: Any) -> str:
+    """A time as German local time, e.g. '2026-12-18 08:15'; '' if missing."""
+    if ts is None or ts == "" or (isinstance(ts, float) and np.isnan(ts)):
+        return ""
+    t = pd.Timestamp(ts)
+    return (t.tz_localize("UTC") if t.tzinfo is None else t).tz_convert(ds.TZ).strftime("%Y-%m-%d %H:%M")
+
+
 def _label(model: str | None) -> str:
     return MODEL_LABEL.get(model or "", model or "–")
 
@@ -318,10 +326,10 @@ def render(forecasts: pd.DataFrame, records: list[dict[str, Any]], scores: pd.Da
         detail = "; ".join(f"{c['source']} {c['check']} {c['key']}" for c in errs + warns) or "–"
         made = "backfill (made later)" if rec.get("mode") == "backfill" else ("replay" if rec.get("mode") == "replay" else "live")
         day_rows.append(f"<tr><td class='{status}'>{_esc(rec['issue_day'])}</td><td>{_esc(made)}</td><td>{_esc(rec['delivery_day'])}</td>"
-                        f"<td>{_esc(', '.join(issued))}</td><td>{_esc(rec['inputs'].get('latest_generation_used_utc', ''))}</td>"
+                        f"<td>{_esc(', '.join(issued))}</td><td>{_esc(berlin(rec['inputs'].get('latest_generation_used_utc')))}</td>"
                         f"<td>{_esc(detail)}</td></tr>")
     days_table = ("<table><thead><tr><th>issued (09:00)</th><th>made</th><th>for</th><th>issued by (fallback level)</th>"
-                  f"<th>newest generation used (UTC)</th><th>check problems</th></tr></thead><tbody>{''.join(day_rows)}</tbody></table>")
+                  f"<th>newest generation value used</th><th>check problems</th></tr></thead><tbody>{''.join(day_rows)}</tbody></table>")
     branch = f"{REPO}/tree/live-data"
     files = "".join(f"<li><a href='{branch}/{p}'>{_esc(p)}</a>: {_esc(what)}</li>" for p, what in (
         ("forecasts", "every forecast issued live, never changed"),
@@ -343,7 +351,7 @@ def render(forecasts: pd.DataFrame, records: list[dict[str, Any]], scores: pd.Da
 <div class="filters"><label for="area">Grid area</label><select id="area">{area_opts}</select>
 <label for="tech">Technology</label><select id="tech">{tech_opts}</select></div>
 <div class="card"><div id="chart" class="chart"></div>
-<p class="muted">% of installed capacity, Berlin time. The band holds the actual value 80 % of the time if the forecast is
+<p class="muted">% of installed capacity; all times are German time. The band holds the actual value 80 % of the time if the forecast is
 calibrated. Click a legend entry to show or hide it (the other models start hidden); drag to zoom, double-click to zoom out.
 Shaded days were forecast as backfill: made later, the same way, with the inputs as known at each 09:00 cut-off, so they are
 not live forecasts.</p></div>

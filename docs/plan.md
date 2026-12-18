@@ -44,7 +44,7 @@ Serving, cost measurements, retraining and offshore wind are optional extras (ph
 | Stored forecasts with timestamps, scored later | Honest evaluation that can be checked; no hindsight |
 | One model interface, live model set in config | Swappable models; zero-shot and fine-tuned behind the same contract |
 | Chronos-2 run next to two baselines, fine-tuned version later | Showing a big model earns its place; measured gain from fine-tuning |
-| Public dashboard and an alert | Monitoring models after deployment |
+| Public dashboard, self-recovering daily job | Monitoring models after deployment, reliable unattended runs |
 | CI on every push | Engineering basics |
 
 ---
@@ -267,7 +267,7 @@ weather variables).
 | `backtest/stats.py` | Daily CRPS, Diebold-Mariano test (Newey-West variance), block-bootstrap intervals, calibration (share below each quantile, 80 % and 60 % band coverage) |
 | `backtest/select.py` | Ranks models on the val year and writes `docs/live_model.json`. Not used for the decision any more: the live model is Chronos-2 by choice (phase 2) |
 | `dashboard/` | Streamlit app on Hugging Face Spaces, reading the public data branch (phase 4) |
-| `.github/workflows/` | CI, daily forecast and scoring, the missing-forecast alert |
+| `.github/workflows/` | CI, daily forecast and scoring (seven attempts a day, data first) |
 
 ---
 
@@ -346,12 +346,24 @@ python -m rfl.core.report                                             # docs/res
 ### Phase 3: Live pipeline (about 1 week)
 
 - **Schedule:** GitHub Actions cron (`.github/workflows/daily.yml`, running `python -m rfl.live.daily`).
-  Cron runs in UTC and may start late, so the job runs after the cut-off, at 08:15 UTC (09:15 in
-  winter, 10:15 in summer, Berlin), with a second try at 10:45 UTC, and works out the 09:00 Berlin
-  cut-off itself. Either way the forecast is committed hours before its delivery day starts.
-  - The cut-off is enforced on the data, not the clock: only target values before 09:00, and only
-    weather runs published before 09:00, are used, whenever the job actually runs.
-  - A second run on the same day does nothing if the forecast already exists.
+  Cron runs in UTC and may start late, so the job runs after the cut-off, first at 08:15 UTC (09:15
+  in winter, 10:15 in summer, Berlin), and works out the 09:00 Berlin cut-off itself. Either way the
+  forecast is committed hours before its delivery day starts.
+- **Reliability, data first (added 2026-12-18; no alerting, by choice).** Scheduled runs can start
+  late or be skipped, and downloads fail for a while. Fetching the data matters most, so:
+  - seven attempts a day, every two hours from 08:15 to 20:15 UTC (all before midnight in Berlin);
+    each first asks the GitHub API whether today is published and stops in seconds if so;
+  - installation, Hugging Face downloads (`rfl.live.models.prefetch`), data downloads and the push
+    are retried;
+  - if SMARD or Open-Meteo does not download, the attempt issues nothing and the next one fetches the
+    data first; only the last attempt (20:15 UTC) issues with what it has, through the fallbacks.
+    A manual run always issues;
+  - every run catches up the last 30 days: missing actuals (`actuals/<day>`), missing weather
+    (`weather/<day>`, final once issued, so the same values whenever fetched), and the forecasts of
+    days since going live that every attempt missed, issued as labelled backfill;
+  - a live forecast is never made before its cut-off: an attempt delayed past midnight issues nothing;
+  - a missed day can still be issued by hand before midnight Berlin (Run workflow): issuing is
+    idempotent, a stored day is never issued twice.
 - **Steps:** download (SMARD, Open-Meteo) → check → build inputs → forecast with the live model,
   LightGBM and persistence, all through the model interface (6.4) → store → publish (commit to the
   public data branch, 6.3).
@@ -411,12 +423,12 @@ issue day 2026-12-01 to 12-14 issued by LightGBM, no check errors.
     persistence.
   - Calibration: actual coverage of the 80 % band.
   - How the live model was chosen, linking to `docs/results.md`.
-- **One alert:** a GitHub issue opened automatically when no forecast exists by 10:00 Berlin.
+- **No alert (decided 2026-12-18):** no emails or issues. Reliability comes from the data-first
+  daily job instead: seven attempts, retries, and catch-up of missed data and days (phase 3).
 - **Switching the live model** is a reviewed pull request that changes one line of `config.toml`; no
   automatic promotion.
 
-**Done when:** the dashboard is public and linked from the README, and the alert has been tested end to
-end.
+**Done when:** the dashboard is public and linked from the README.
 
 ### Phase 5: Chronos-2 fine-tuned on SMARD (about 1 week)
 
@@ -478,13 +490,12 @@ Not needed for the portfolio; each is a self-contained addition.
 ### 6.1 Daily flow
 
 ```
-08:15/10:45 UTC  cron ──► forecast job
+08:15–20:15 UTC  cron, every 2 h ──► forecast job (stops at once if today is published)
                           ├─ download SMARD (up to 09:00 Berlin) ─┐
                           ├─ download Open-Meteo (runs < 09:00) ──┼─► checks ─► inputs ─┐
                           └─ store raw responses ─────────────────┘                     │
                      live model and the others ─► store ─► commit to the live-data branch
 same job                  SMARD actuals for the last 16 days ─► scores ─► index.html, dashboard
-(phase 4)        cron ──► no forecast for today? ─► GitHub issue
 ```
 
 ### 6.2 What a stored forecast contains
@@ -574,7 +585,7 @@ Renewable-Forecast-Live/
   dashboard/           Streamlit app (Hugging Face Spaces)
   tests/
   docs/                protocol (adapted from rfb), results, decisions
-  .github/workflows/   ci, daily (forecast and score), alert
+  .github/workflows/   ci, daily (forecast and score)
 ```
 
 ---
@@ -610,7 +621,7 @@ personal project. Confirm before using them; otherwise use one of the options ab
 | 7 | GPU | Decided 2026-12-18: ClearML (see 8) for the backtest and the phase 5 fine-tuning |
 | 8 | API terms and model licences | Checked 2026-12-15: all allow it, with attribution ([docs/terms.md](terms.md)). Recheck before the first public release. |
 | 9 | Grid-area weather from points | v1 mean of points, v2 capacity weights |
-| 10 | GitHub Actions cron delays | Cut-off enforced on data, two scheduled runs, alert at 10:00 |
+| 10 | GitHub Actions cron delays | Cut-off enforced on data; seven attempts a day; missed data and days caught up (phase 3) |
 | 11 | Chronos-2 on the free Actions runner's CPU: time and memory for 8 series | Measure in phase 3; LightGBM is the fallback if it does not finish |
 
 ---

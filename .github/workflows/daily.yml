@@ -2,10 +2,18 @@ name: Daily forecast
 
 # docs/plan.md phase 3 and 6.1: forecast tomorrow from inputs cut at 09:00 Europe/Berlin, score the
 # published days, and commit both to the live-data branch before the delivery day starts.
+#
+# Reliability, data first (docs/plan.md phase 3, "Reliability"):
+# - seven attempts a day, every two hours from 08:15 to 20:15 UTC, all before midnight in Berlin;
+#   each first checks whether today is already published and stops in seconds if so;
+# - installation, the Hugging Face downloads, the data downloads and the push are retried;
+# - if SMARD or Open-Meteo fails, the attempt does not issue and the next one fetches the data first;
+#   the last attempt (20:15) issues with what it has and the fallbacks; a manual run always issues;
+# - every run catches up the last 30 days: missing actuals and weather, and forecasts of missed days
+#   (as labelled backfill).
 on:
   schedule:
-    - cron: "15 8 * * *"   # 09:15 in winter, 10:15 in summer (Berlin): after the 09:00 cut-off
-    - cron: "45 10 * * *"  # a second try; it does nothing if the day is already stored
+    - cron: "15 8,10,12,14,16,18,20 * * *"
   workflow_dispatch:
     inputs:
       backfill:
@@ -21,7 +29,33 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      day: ${{ steps.check.outputs.day }}
+      needed: ${{ steps.check.outputs.needed }}
+    steps:
+      - name: Is today already published?
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BACKFILL: ${{ github.event.inputs.backfill || '0' }}
+        run: |
+          day=$(TZ=Europe/Berlin date +%F)
+          echo "day=$day" >> "$GITHUB_OUTPUT"
+          if [ "$BACKFILL" != "0" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "needed=true" >> "$GITHUB_OUTPUT"; echo "manual run: always runs"; exit 0
+          fi
+          if gh api "repos/${{ github.repository }}/contents/forecasts/$day.json?ref=live-data" --silent 2>/dev/null; then
+            echo "needed=false" >> "$GITHUB_OUTPUT"; echo "$day is already published: nothing to do"
+          else
+            echo "needed=true" >> "$GITHUB_OUTPUT"; echo "$day is not published yet"
+          fi
+
   forecast:
+    needs: check
+    if: needs.check.outputs.needed == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -39,11 +73,17 @@ jobs:
           cache: pip
           cache-dependency-path: pyproject.toml
 
-      - name: Install
+      - name: Install (up to 3 tries)
         run: |
-          python -m pip install --upgrade pip
-          pip install torch --index-url https://download.pytorch.org/whl/cpu
-          pip install -e ".[zeroshot]"
+          for try in 1 2 3; do
+            if python -m pip install --upgrade pip \
+              && pip install --retries 5 --timeout 60 torch --index-url https://download.pytorch.org/whl/cpu \
+              && pip install --retries 5 --timeout 60 -e ".[zeroshot]"; then
+              exit 0
+            fi
+            echo "install failed (try $try); waiting before the next"; sleep $((try * 60))
+          done
+          exit 1
 
       - name: Cache Hugging Face models
         uses: actions/cache@v4
@@ -55,9 +95,12 @@ jobs:
       - name: Download, forecast, score
         id: daily
         continue-on-error: true  # publish what was done, then fail below
-        run: python -m rfl.live.daily --store live --device cpu --backfill "${{ github.event.inputs.backfill || '0' }}"
+        run: |
+          extra=""
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then extra="--issue-anyway"; fi
+          python -m rfl.live.daily --store live --device cpu --backfill "${{ github.event.inputs.backfill || '0' }}" $extra
 
-      - name: Publish to live-data
+      - name: Publish to live-data (up to 3 tries)
         working-directory: live
         run: |
           git config user.name "github-actions[bot]"
@@ -65,7 +108,11 @@ jobs:
           git add -A
           if git diff --cached --quiet; then echo "nothing new"; exit 0; fi
           git commit -m "Daily run $(date -u +%Y-%m-%dT%H:%MZ)"
-          git push
+          for try in 1 2 3; do
+            git push && exit 0
+            echo "push failed (try $try)"; sleep 20; git pull --rebase
+          done
+          exit 1
 
       - name: Keep the raw downloads
         if: always()

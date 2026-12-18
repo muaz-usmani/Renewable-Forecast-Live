@@ -357,7 +357,7 @@ def test_daily_run_forecasts_once_scores_and_publishes(tiny_lgbm, tmp_path, monk
     second = daily.run(store, DAY, offline=True)
     assert "already stored" in dict((n, d) for n, _, d in second.steps)["forecast"]
     runs = [json.loads(x) for x in (store / "runs.jsonl").read_text().splitlines()]
-    assert len(runs) == 2 and runs[0]["steps"][0]["name"] == "download"
+    assert len(runs) == 2 and [s["name"] for s in runs[0]["steps"]][:2] == ["plan", "download"]
     assert len(pd.read_parquet(store / "scores.parquet")) == len(scores)  # scored again, not twice
 
 
@@ -370,7 +370,8 @@ def test_daily_fails_when_no_forecast_is_stored(tmp_path, monkeypatch):
     monkeypatch.setattr(daily, "load_capacity", broken)
     assert daily.main(["--store", str(tmp_path / "live"), "--day", DAY.isoformat(), "--offline"]) == 1
     steps = json.loads((tmp_path / "live" / "runs.jsonl").read_text())["steps"]
-    assert {s["name"]: s["ok"] for s in steps} == {"download": True, "inputs": False, "forecast": False, "score": False, "report": True}
+    assert {s["name"]: s["ok"] for s in steps} == {"plan": True, "download": True, "inputs": False, "forecast": False, "score": False,
+                                                   "report": True}
 
 
 def test_daily_backfill_weather_and_actuals_are_kept_apart(tiny_lgbm, tmp_path, monkeypatch):
@@ -387,10 +388,11 @@ def test_daily_backfill_weather_and_actuals_are_kept_apart(tiny_lgbm, tmp_path, 
     assert fc.stored(store / "backfill") == [date(2024, 3, 31), date(2024, 4, 1)]
     _, recs = fc.load_stored(store / "backfill")
     assert {x["mode"] for x in recs} == {"backfill"} and "not a live forecast" in recs[0]["note"]
-    assert sorted(p.stem for p in (store / "weather").glob("*.parquet")) == ["2024-03-31", "2024-04-01", "2024-04-02"]
+    weather_days = sorted(p.stem for p in (store / "weather").glob("*.parquet"))
+    assert {"2024-03-24", "2024-04-02", "2024-04-03"} <= set(weather_days)  # every complete day caught up, D+1 too
     w = pd.read_parquet(store / "weather" / "2024-04-02.parquet")
-    assert set(w["area"]) == {"50Hertz", "Amprion", "TenneT", "TransnetBW"} and "points_filled" in w and (w["issue_day"] == "2024-04-02").all()
-    assert w["time_utc"].min() >= pd.Timestamp("2024-03-25 23:00", tz="UTC")  # D-7 from midnight Berlin
+    assert set(w["area"]) == {"50Hertz", "Amprion", "TenneT", "TransnetBW"} and "points_filled" in w and (w["day"] == "2024-04-02").all()
+    assert len(w) == 4 * 24 and w["time_utc"].min() == pd.Timestamp("2024-04-01 22:00", tz="UTC")  # midnight Berlin (CEST)
     act = pd.read_parquet(store / "actuals" / "2024-04-01.parquet")
     assert len(act) == 8 * 96 and act["share"].between(0, 1.5).all() and {"mw", "capacity_mw", "downloaded_utc"} <= set(act)
     s = pd.read_parquet(store / "scores.parquet")
@@ -408,7 +410,7 @@ def test_daily_backfill_weather_and_actuals_are_kept_apart(tiny_lgbm, tmp_path, 
     assert "0 past days issued" in steps["backfill"] and "0 actuals files written" in steps["inputs"]  # nothing changed
 
 
-def test_daily_saves_missing_weather_of_a_stored_day(tiny_lgbm, tmp_path, monkeypatch):
+def test_daily_catches_up_missing_data_and_missed_days(tiny_lgbm, tmp_path, monkeypatch):
     from rfl.live import daily
 
     store = tmp_path / "live"
@@ -416,7 +418,103 @@ def test_daily_saves_missing_weather_of_a_stored_day(tiny_lgbm, tmp_path, monkey
         models.save(m, store / "models")
     monkeypatch.setattr(daily, "load_capacity", lambda store, day: (capacity(), "test", 0))
     monkeypatch.setattr(daily.live_forecast, "load_inputs", lambda cap, export: inputs())
-    daily.run(store, DAY, offline=True)
-    (store / "weather" / f"{DAY}.parquet").unlink()
+    first = date(2024, 3, 30)
+    daily.run(store, first, offline=True)  # live since 03-30
+    assert daily.first_live_day(store) == first
+    (store / "weather" / "2024-03-28.parquet").unlink()
+    (store / "actuals" / "2024-03-28.parquet").unlink()
+    p = daily.plan(store, DAY)  # 03-31 and 04-01 were missed: every attempt failed on those days
+    assert p.forecasts == [date(2024, 3, 31), date(2024, 4, 1)] and date(2024, 3, 28) in p.weather and date(2024, 3, 28) in p.actuals
+    assert p.back(DAY) == daily.CATCHUP_DAYS  # the downloads reach back to the oldest gap
     r = daily.run(store, DAY, offline=True)
-    assert "its weather saved" in dict((n, d) for n, _, d in r.steps)["forecast"] and (store / "weather" / f"{DAY}.parquet").exists()
+    steps = dict((n, d) for n, _, d in r.steps)
+    assert "2 past days issued as backfill (2024-03-31, 2024-04-01; 2 missed since going live)" in steps["backfill"]
+    assert fc.stored(store) == [first, DAY] and fc.stored(store / "backfill") == [date(2024, 3, 31), date(2024, 4, 1)]
+    assert (store / "weather" / "2024-03-28.parquet").exists() and (store / "actuals" / "2024-03-28.parquet").exists()
+    assert daily.plan(store, DAY).forecasts == []
+
+
+def test_daily_waits_for_data_until_the_last_attempt(tiny_lgbm, tmp_path, monkeypatch):
+    from datetime import UTC, datetime
+
+    from rfl.live import daily
+
+    store = tmp_path / "live"
+    for m in tiny_lgbm.values():
+        models.save(m, store / "models")
+    monkeypatch.setattr(daily, "load_capacity", lambda store, day: (capacity(), "test", 0))
+    monkeypatch.setattr(daily.live_forecast, "load_inputs", lambda cap, export: inputs())
+    monkeypatch.setattr(daily.live_models, "prefetch", lambda live, techs: [])
+
+    def weather_down(day, offline, back, failed):
+        failed.append("Open-Meteo")
+        raise RuntimeError("Open-Meteo: HTTPError: 503")
+
+    monkeypatch.setattr(daily, "download", weather_down)
+    morning = datetime(2024, 4, 2, 8, 15, tzinfo=UTC)
+    r = daily.run(store, DAY, now=lambda: morning)
+    assert r.waiting and fc.stored(store) == [] and "the next attempt fetches the data first" in dict((n, d) for n, _, d in r.steps)["forecast"]
+    evening = datetime(2024, 4, 2, 20, 15, tzinfo=UTC)  # the last attempt issues with what it has
+    r = daily.run(store, DAY, now=lambda: evening)
+    assert not r.waiting and fc.stored(store) == [DAY]
+    store2 = tmp_path / "live2"
+    for m in tiny_lgbm.values():
+        models.save(m, store2 / "models")
+    assert not daily.run(store2, DAY, now=lambda: morning, issue_anyway=True).waiting and fc.stored(store2) == [DAY]
+
+
+def test_no_live_forecast_before_the_cut_off(tiny_lgbm, tmp_path, monkeypatch):
+    from datetime import UTC, datetime
+
+    from rfl.live import daily
+
+    store = tmp_path / "live"
+    for m in tiny_lgbm.values():
+        models.save(m, store / "models")
+    monkeypatch.setattr(daily, "load_capacity", lambda store, day: (capacity(), "test", 0))
+    monkeypatch.setattr(daily.live_forecast, "load_inputs", lambda cap, export: inputs())
+    early = datetime(2024, 4, 2, 6, 30, tzinfo=UTC)  # 08:30 Berlin, before the 09:00 cut-off
+    r = daily.run(store, DAY, offline=True, now=lambda: early)
+    assert r.early and fc.stored(store) == [] and "nothing issued" in dict((n, d) for n, _, d in r.steps)["forecast"]
+    late = datetime(2024, 4, 2, 7, 5, tzinfo=UTC)  # 09:05 Berlin
+    assert not daily.run(store, DAY, offline=True, now=lambda: late).early and fc.stored(store) == [DAY]
+
+
+def test_prefetch_retries_hub_downloads(monkeypatch):
+    import sys
+    import types
+
+    from rfl import config
+
+    calls, waits = [], []
+    fake = types.ModuleType("huggingface_hub")
+
+    def snapshot_download(repo):
+        calls.append(repo)
+        if len(calls) == 1:
+            raise ConnectionError("hub down")
+        return "/cache"
+
+    fake.snapshot_download = snapshot_download
+    fake.hf_hub_download = lambda repo, filename, revision=None: calls.append((repo, filename, revision)) or "/cache/f"
+    monkeypatch.setitem(sys.modules, "huggingface_hub", fake)
+    live = config.parse_live({"pv": "ft", "wind": "lightgbm", "baselines": ["chronos2", "persistence"]},
+                             {"ft": {"kind": "chronos2", "adapters": {"pv": "hf://u/r/solar.pt@abc"}}})
+    done = models.prefetch(live, ["pv", "wind"], wait_s=1.0, sleep=waits.append)
+    assert done == ["amazon/chronos-2 (try 2)", "hf://u/r/solar.pt@abc"] and waits == [1.0]
+    assert calls == ["amazon/chronos-2", "amazon/chronos-2", ("u/r", "solar.pt", "abc")]
+    fake.snapshot_download = lambda repo: (_ for _ in ()).throw(ConnectionError("still down"))
+    with pytest.raises(RuntimeError, match="amazon/chronos-2: ConnectionError: still down"):
+        models.prefetch(live, ["pv"], retries=2, wait_s=0.0, sleep=lambda s: None)
+    lgbm_only = config.parse_live({"pv": "lightgbm", "wind": "lightgbm", "baselines": ["persistence"]}, {})
+    assert models.prefetch(lgbm_only, ["pv", "wind"]) == []
+
+
+def test_page_times_are_german_time():
+    assert report.berlin("2026-12-18 07:15:00+00:00") == "2026-12-18 08:15"  # winter: UTC+1
+    assert report.berlin(pd.Timestamp("2026-07-01 07:15", tz="UTC")) == "2026-07-01 09:15"  # summer: UTC+2
+    assert report.berlin(None) == "" and report.berlin("") == ""
+    f, rec = fc.issue(DAY, inputs(), models.ModelSet({}))
+    page = report.render(f, [rec], pd.DataFrame(columns=score.COLUMNS), score.actuals(generation()), "t", "intro",
+                         [("inputs", True, "generation up to 2024-04-02 09:00")])
+    assert "UTC" not in page and "+00:00" not in page
