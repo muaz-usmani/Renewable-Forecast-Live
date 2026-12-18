@@ -280,10 +280,8 @@ def run(store: Path, day: date | None = None, offline: bool = False, device: str
         scores = state.get("scores", pd.DataFrame(columns=SCORE_COLUMNS))
         scores = scores[scores["issue_day"] >= first]
         act = live_score.actuals(state["inp"].gen) if "inp" in state else pd.DataFrame(columns=["site", "time_utc", "mw"])
-        intro = ("Day-ahead forecasts of solar and onshore-wind generation for Germany's four grid areas, issued at 09:00 "
-                 "Europe/Berlin and committed before their delivery day starts; scored once SMARD publishes the actuals. "
-                 "Days marked backfill were made later, the same way, with the inputs as known at each cut-off: they are "
-                 "not live forecasts and are scored apart.")
+        intro = ("Every morning this system forecasts tomorrow's solar and wind power in Germany's four grid areas, "
+                 "publishes the forecast before the day starts, and scores itself once the actual generation is published.")
         html = live_report.render(forecasts, records, scores, act, "Renewable Forecast Live", intro, r.steps)
         (store / "index.html").write_text(html, encoding="utf-8")
         return f"{len(records)} issue days"
