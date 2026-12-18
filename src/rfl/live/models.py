@@ -179,7 +179,7 @@ class Chronos2:
     asset_type: str
     predictor: Any
     name: str = "chronos2"
-    adapter: str | None = None  # LoRA file, None for zero-shot
+    adapter: str | None = None  # LoRA file or hf:// address, None for zero-shot
     adapter_sha256: str | None = None
     needs = ("generation", "weather")
 
@@ -231,12 +231,37 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+HF_PREFIX = "hf://"
+
+
+def parse_hf(ref: str) -> tuple[str, str, str | None] | None:
+    """hf://<user>/<repo>/<file>[@<revision>] -> (repo id, file, revision); None for a local path."""
+    if not ref.startswith(HF_PREFIX):
+        return None
+    rest, _, revision = ref[len(HF_PREFIX):].partition("@")
+    parts = rest.split("/")
+    if len(parts) < 3 or not all(parts):
+        raise ValueError(f"{ref!r}: expected hf://<user>/<repo>/<file>[@<revision>]")
+    return "/".join(parts[:2]), "/".join(parts[2:]), revision or None
+
+
+def resolve_adapter(ref: str) -> Path:
+    """A local file for an adapter: the path itself, or the Hugging Face file downloaded (and cached)."""
+    hf = parse_hf(ref)
+    if hf is None:
+        return Path(ref)
+    from huggingface_hub import hf_hub_download
+
+    repo, filename, revision = hf
+    return Path(hf_hub_download(repo, filename, revision=revision))
+
+
 def load_chronos2(spec: config.ModelSpec, asset_type: str, device: str | None = None,
                   cache: dict[str | None, Any] | None = None) -> Chronos2:
     """Zero-shot shares one loaded pipeline between technologies (cache); an adapter is loaded per file."""
     cache = {} if cache is None else cache
-    path = spec.adapters.get(asset_type)
-    if path is None:
+    ref = spec.adapters.get(asset_type)
+    if ref is None:
         if None not in cache:
             from rfl.core.zeroshot.adapters.chronos2 import Chronos2 as Adapter
 
@@ -244,11 +269,12 @@ def load_chronos2(spec: config.ModelSpec, asset_type: str, device: str | None = 
         return Chronos2(asset_type, cache[None], name=spec.name)
     from rfl.core.finetune.models import load_finetuned
 
+    path = resolve_adapter(ref)
     ft = load_finetuned(path, device)
     trained = ft.saved.get("meta", {}).get("technology")
     if ft.name != "chronos2" or trained not in (None, asset_type):
         raise ValueError(f"{path} is a {ft.name} {trained} model, not chronos2 {asset_type}")
-    return Chronos2(asset_type, ft.adapter(), name=spec.name, adapter=str(path), adapter_sha256=_sha256(Path(path)))
+    return Chronos2(asset_type, ft.adapter(), name=spec.name, adapter=ref, adapter_sha256=_sha256(path))
 
 
 @dataclass

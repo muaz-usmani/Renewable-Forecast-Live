@@ -417,8 +417,10 @@ end.
   LightGBM (p < 0.001), 2.31 zero-shot; wind 3.94 fine-tuned against 3.47 LightGBM (worse, p <
   0.001), 5.19 zero-shot. Solar's 80 % band holds only 70 % of actual values (LightGBM's 81 %).
   Decided: **the fine-tuned Chronos-2 is live for solar, LightGBM for wind**; all of them run for
-  both technologies. Left: the daily job needs the adapters (Hugging Face Hub, above); until then
-  the fine-tuned model does not load there and LightGBM issues solar too, as the record shows.
+  both technologies. The adapters are published (2026-12-18) at
+  [immuaz/rfl-chronos2-lora](https://huggingface.co/immuaz/rfl-chronos2-lora) and `config.toml`
+  reads them from there; where torch is missing the fine-tuned model does not load and LightGBM
+  issues solar, as the record shows.
 
 **Done when:** the fine-tuned model's scores are in `results.md`, it runs daily, and the dashboard
 shows it next to zero-shot.
@@ -508,8 +510,13 @@ baselines = ["lightgbm", "chronos2_ft", "chronos2", "persistence"]   # run every
 
 [models.chronos2_ft]         # phase 5: the same class with a LoRA adapter per technology
 kind = "chronos2"
-adapters = { pv = "data/finetune/models/chronos2_pv_refit.pt", wind = "data/finetune/models/chronos2_wind_refit.pt" }
+adapters = { pv = "hf://immuaz/rfl-chronos2-lora/solar.pt@<commit>", wind = "hf://immuaz/rfl-chronos2-lora/wind_onshore.pt@<commit>" }
 ```
+
+An adapter is a local file or a Hugging Face Hub file, `hf://<user>/<repo>/<file>@<commit>`, downloaded
+and cached on first use. The project's adapters are public at
+[immuaz/rfl-chronos2-lora](https://huggingface.co/immuaz/rfl-chronos2-lora) and pinned to one upload,
+so a new version goes live only by changing `config.toml`.
 
 `lightgbm`, `persistence` and `chronos2` (zero-shot) are built in. Zero-shot and fine-tuned are the
 same class; the fine-tuned one only adds adapters. Chronos-2 gets exactly the backtest's inputs (7

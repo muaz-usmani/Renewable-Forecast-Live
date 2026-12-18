@@ -287,3 +287,34 @@ def test_replay_live_override():
     assert replay.live_settings(None).models["pv"] == "lightgbm"
     with pytest.raises(SystemExit, match="not a configured model"):
         replay.live_settings("chronos3")
+
+
+def test_adapter_addresses():
+    assert models.parse_hf("data/finetune/models/chronos2_pv_refit.pt") is None
+    assert models.parse_hf("hf://u/repo/solar.pt") == ("u/repo", "solar.pt", None)
+    assert models.parse_hf("hf://u/repo/sub/wind.pt@abc123") == ("u/repo", "sub/wind.pt", "abc123")
+    for bad in ("hf://u/repo", "hf://u//x.pt"):
+        with pytest.raises(ValueError, match="expected hf://"):
+            models.parse_hf(bad)
+
+
+def test_hub_adapter_is_downloaded(tmp_path, monkeypatch):
+    import sys
+    import types
+
+    calls = []
+    fake = types.ModuleType("huggingface_hub")
+    fake.hf_hub_download = lambda repo, filename, revision=None: calls.append((repo, filename, revision)) or str(tmp_path / filename)
+    monkeypatch.setitem(sys.modules, "huggingface_hub", fake)
+    assert models.resolve_adapter("hf://u/repo/solar.pt@abc") == tmp_path / "solar.pt"
+    assert calls == [("u/repo", "solar.pt", "abc")]
+    assert models.resolve_adapter("local.pt") == models.Path("local.pt") and len(calls) == 1
+
+
+def test_project_adapters_are_pinned_hub_files():
+    from rfl import config
+
+    live = config.parse((config.ROOT / "config.toml").read_text(encoding="utf-8")).live
+    for a, ref in live.specs["chronos2_ft"].adapters.items():
+        repo, filename, revision = models.parse_hf(ref)
+        assert revision and len(revision) == 40, f"{a}: pin the adapter to a Hub commit"

@@ -14,8 +14,10 @@ test = 2026
 # section. Decided 2026-12-18, on the 2026 test year (README phase 5): the fine-tuned Chronos-2
 # beats LightGBM for solar (CRPS 1.92 against 2.06 %) but not for wind (3.94 against 3.47 %), so
 # it is live for solar and LightGBM for wind. Every model runs for both technologies.
-# The adapters are the phase 5 refit (data/finetune, from `jobs fetch`); until a machine has them,
-# chronos2_ft does not load, the record says so, and the next model in the order issues.
+# The adapters are the phase 5 refit, published on the Hugging Face Hub and pinned to one upload
+# (hf://<user>/<repo>/<file>@<commit>), so a new version goes live only by changing this file.
+# They need torch: where it is missing, chronos2_ft does not load, the record says so, and the next
+# model in the order issues.
 [live]
 pv = "chronos2_ft"
 wind = "lightgbm"
@@ -23,4 +25,4 @@ baselines = ["lightgbm", "chronos2_ft", "chronos2", "persistence"]
 
 [models.chronos2_ft]
 kind = "chronos2"
-adapters = { pv = "data/finetune/models/chronos2_pv_refit.pt", wind = "data/finetune/models/chronos2_wind_refit.pt" }
+adapters = { pv = "hf://immuaz/rfl-chronos2-lora/solar.pt@5859bd7c46aa8f8987ac07efaea136d6076d5f7e", wind = "hf://immuaz/rfl-chronos2-lora/wind_onshore.pt@5859bd7c46aa8f8987ac07efaea136d6076d5f7e" }
