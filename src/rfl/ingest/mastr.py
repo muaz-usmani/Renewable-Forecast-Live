@@ -36,7 +36,7 @@ from collections.abc import Callable, Iterator
 from concurrent.futures import ProcessPoolExecutor
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 from xml.etree import ElementTree as ET
 
 import pandas as pd
@@ -133,7 +133,7 @@ def export_date(path: Path) -> date:
 # ---------------------------------------------------------------- parsing
 
 
-def records(stream: io.IOBase | Any, tag: str) -> Iterator[dict[str, str | None]]:
+def records(stream: IO[Any], tag: str) -> Iterator[dict[str, str | None]]:
     """Each <tag> element of an export XML file as {child tag: text}."""
     for _, el in ET.iterparse(stream, events=("end",)):
         if el.tag == tag:
