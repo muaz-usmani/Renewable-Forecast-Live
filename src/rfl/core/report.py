@@ -54,6 +54,7 @@ class Model:
 YEARS = config.splits()
 FT = {"val": f"LoRA fine-tuned on {YEARS.span('train')}, steps tuned on {YEARS.span('val')}",
       "test": f"LoRA fine-tuned on {YEARS.span('train', 'val')}"}
+TRANSFER = "LoRA fine-tuned elsewhere"  # rfl.backtest.transfer: weights from the earlier private benchmark
 MODELS = {
     "persistence": Model("Persistence", False, NONE),
     "lightgbm": Model("LightGBM", True, {"val": f"{YEARS.span('train')}, rounds tuned on {YEARS.span('val')}",
@@ -68,6 +69,9 @@ MODELS = {
     "chronos2_ft_cov": Model("Chronos-2", True, FT),
     "t0_ft_cov": Model("t0-gamma", True, FT),
     "tirex2_ft_cov": Model("TiRex-2", True, FT),
+    "chronos2_transfer_cov": Model("Chronos-2", True, TRANSFER),
+    "t0_transfer_cov": Model("t0-gamma", True, TRANSFER),
+    "tirex2_transfer_cov": Model("TiRex-2", True, TRANSFER),
 }
 SPLITS = {"val": f"Validation ({YEARS.val})", "test": f"Test ({YEARS.test})"}
 TECHS = {"pv": "Solar", "wind": "Wind"}
@@ -224,11 +228,16 @@ def training(model: str, split: str) -> str:
     return t if t in (NONE, ZERO_SHOT) or t.startswith("LoRA") else f"trained on {t}"
 
 
+def variant(model: str) -> str:
+    """' (FT)' for a model fine-tuned here, ' (transfer)' for one fine-tuned in the earlier benchmark."""
+    return " (FT)" if "_ft_" in model else " (transfer)" if "_transfer_" in model else ""
+
+
 def label(model: str) -> str:
     """Short column label for the per-area tables."""
     if model not in MODELS:
         return model
-    return MODELS[model].name + (" + weather" if MODELS[model].weather else "") + (" (FT)" if "_ft_" in model else "")
+    return MODELS[model].name + (" + weather" if MODELS[model].weather else "") + variant(model)
 
 
 def crps_cell(r) -> str:
@@ -261,7 +270,10 @@ def render(scores: Scores, selection: dict | None = None) -> str:
         "  pretrained foundation model used as released, never trained on this data; it only sees each",
         "  forecast's context window. *trained on <years>* means the model was fitted on these areas in",
         "  those years. *LoRA fine-tuned* means a pretrained foundation model adapted with low-rank",
-        "  adapters.",
+        "  adapters. *LoRA fine-tuned elsewhere* (transfer) means adapters fine-tuned in an earlier",
+        "  private benchmark of the same models on other sites, used here as they are: never trained on",
+        "  these areas, and given this dataset's weather columns, which differ from those they were",
+        "  trained with.",
         "- **Weather inputs** are ICON-EU forecasts as they were issued before the 09:00 cut-off",
         "  (Open-Meteo `_previous_day2`, README 3.3), the same inputs a live forecast has. The scores are",
         "  therefore what day-ahead operation can expect, not optimistic like scores on short-range weather.",
@@ -295,7 +307,7 @@ def render(scores: Scores, selection: dict | None = None) -> str:
             for r in tt.itertuples():
                 p = "best" if r.model not in d.index else p_cell(d[r.model])
                 cover = f"{100 * c[r.model]:.1f}" if r.model in c.index else "–"
-                out.append(f"| {name(r.model)}{' (FT)' if '_ft_' in r.model else ''} | {training(r.model, split)} | "
+                out.append(f"| {name(r.model)}{variant(r.model)} | {training(r.model, split)} | "
                            f"{weather(r.model)} | {crps_cell(r)} | {pct(r.ci_lo)}–{pct(r.ci_hi)} | {pct(r.nrmse)} | "
                            f"{p} | {cover} |")
 

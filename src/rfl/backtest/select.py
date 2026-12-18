@@ -52,6 +52,11 @@ def weights(model: str, tech: str, seed: int | None, pred_dir: Path, finetune_di
         return {"kind": "rule", "note": "nothing learned"}
     if model == "lightgbm":
         return {"kind": "lightgbm", "note": "trained by rfl.live.models into data/models/lightgbm/" + tech}
+    if "_transfer_" in model:
+        info_path = pred_dir / f"{model}_val.json"
+        info = json.loads(info_path.read_text(encoding="utf-8")) if info_path.exists() else {}
+        w = info.get("technologies", {}).get(tech, {}).get("weights", {})
+        return {"kind": "lora", "source": "earlier private benchmark", **w}
     if "_ft_" in model:
         base = model.split("_ft_")[0]
         path = finetune_dir / "models" / f"{run_name(base, seed if seed is not None else report.DEFAULT_SEED)}_{tech}_refit.pt"

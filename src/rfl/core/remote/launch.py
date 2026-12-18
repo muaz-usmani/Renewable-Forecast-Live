@@ -1,4 +1,4 @@
-"""Queue a fine-tuning (default), zero-shot or LightGBM run on a ClearML agent.
+"""Queue a fine-tuning (default), zero-shot, transfer-test or LightGBM run on a ClearML agent.
 
 The agent clones this repository at the current commit, so commit and push first.
 Arguments after -- go unchanged to rfl.core.finetune, or with --job zeroshot to
@@ -24,7 +24,7 @@ import tomllib
 from rfl.core.remote import PROJECT, ROOT
 
 REMOTE_SCRIPTS = {"finetune": "src/rfl/core/remote/task.py", "zeroshot": "src/rfl/core/remote/zeroshot_task.py",
-                  "lgbm": "src/rfl/core/remote/lgbm_task.py"}
+                  "lgbm": "src/rfl/core/remote/lgbm_task.py", "transfer": "src/rfl/core/remote/transfer_task.py"}
 MODELS = ["chronos2", "t0", "tirex2"]  # TTM-R3 needs its own environment (README)
 # PyTorch >= 2.8 for tirex-2 (chronos-forecasting 3 needs >= 2.7). CUDA 12.6 builds still
 # run on V100 (Volta); the CUDA 12.8 builds of PyTorch >= 2.8 do not.
@@ -73,6 +73,12 @@ def task_spec(job: str, model: str | None, tech: str, extra: list[str]) -> tuple
         return "lightgbm", []
     if not model:
         raise SystemExit(f"--job {job} needs --model")
+    if job == "transfer":
+        if tech != "both":
+            raise SystemExit("--tech is for fine-tuning; a transfer run covers both technologies")
+        from rfl.backtest.transfer import build_parser as tr_parser
+
+        return f"transfer {model}", arg_overrides(tr_parser(), model, extra)
     if job == "finetune":
         from rfl.core.finetune.cli import build_parser as ft_parser
 
@@ -117,7 +123,7 @@ def main(argv: list[str] | None = None) -> str | None:
     """Queue one run; returns its task id (None on --dry-run)."""
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--job", choices=sorted(REMOTE_SCRIPTS), default="finetune")
-    p.add_argument("--model", choices=MODELS, help="for the finetune and zeroshot jobs")
+    p.add_argument("--model", choices=MODELS, help="for the finetune, zeroshot and transfer jobs")
     p.add_argument("--tech", choices=["pv", "wind", "both"], default="both", help="fine-tuning only")
     p.add_argument("--queue", required=True, help="ClearML queue served by a GPU agent")
     p.add_argument("--dataset-id", required=True, help="from rfl.core.remote.upload_data")
@@ -143,7 +149,7 @@ def main(argv: list[str] | None = None) -> str | None:
     spec = dict(
         project_name=PROJECT,
         task_name=task_name,
-        task_type="inference" if args.job == "zeroshot" else "training",
+        task_type="inference" if args.job in ("zeroshot", "transfer") else "training",
         repo=git_info["repo"],
         branch=git_info["branch"],
         commit=git_info["commit"],

@@ -253,7 +253,8 @@ weather variables).
 | `live/models.py` | Until the registry: LightGBM trained as the live model (rounds from 2024→2025, refit on 2024–2025), saved with a version; persistence |
 | `live/score.py` | Score the forecasts whose day has been published (CRPS, MAE and bias of the median, share inside the 10–90 % band); a site-day without a forecast is a failure |
 | `live/replay.py`, `live/report.py` | Proxy live test: the daily run replayed for past days, scored, and an HTML report (`data/replay/report.html`) |
-| `backtest/jobs.py` | Phase 2 in one place: uploads `data/benchmark` to ClearML, queues the zero-shot, LightGBM and fine-tuning runs (fine-tuning: the best zero-shot models, 3 seeds each), fetches their results; persistence runs locally |
+| `backtest/jobs.py` | Phase 2 in one place: uploads `data/benchmark` to ClearML, queues the zero-shot, transfer and LightGBM runs, fetches their results; persistence runs locally |
+| `backtest/transfer.py` | Transfer test: the LoRA weights fine-tuned in the earlier private benchmark (refit), loaded as they are and scored on this data; no training |
 | `backtest/stats.py` | Daily CRPS, Diebold-Mariano test (Newey-West variance), block-bootstrap intervals, calibration (share below each quantile, 80 % and 60 % band coverage) |
 | `backtest/select.py` | The first live model per technology, on the val year only; writes `docs/live_model.json` |
 | `registry.py` | Models with version, data version, code commit, validation scores and status (live, shadow, retired) |
@@ -300,19 +301,26 @@ Open-Meteo calls, the stored capacity export kept) and the build passed with 0 e
 From nothing it takes over 2 hours, nearly all of it the weather history. Still open in phase 1: how late
 SMARD publishes at 09:00.
 
-### Phase 2: Backtest (1–2 weeks, mostly waiting for training)
+### Phase 2: Backtest (a few days; no fine-tuning)
+
+Changed 2026-12-18: **no model is fine-tuned in this project.** The models fine-tuned in the earlier
+private benchmark are tested here as they are instead.
 
 - Persistence and LightGBM (CPU, minutes).
 - Zero-shot: Chronos-2, TiRex-2 and t0-gamma, with and without weather. TTM-R3 is optional (it needs
   its own environment).
-- LoRA fine-tuning of the best two to three models, with the `rfb.finetune` procedure unchanged, on a
-  GPU (see 8).
+- **Transfer test:** Chronos-2, TiRex-2 and t0-gamma with the LoRA weights fine-tuned in the earlier
+  private benchmark (its refit weights, trained on all its years), loaded unchanged and scored on
+  the SMARD areas with this dataset's weather columns. Those differ from the columns the weights
+  were trained with (17 for solar and 26 for wind there, 9 and 12 here, wind direction in degrees
+  there, as sine and cosine here); the models take any set of covariates, and the prediction info
+  records both lists. The weights stay on the ClearML server; nothing derived from that benchmark's
+  data is committed. Inference only, on a GPU.
 - `report.py` writes `docs/results.md`: validation 2025, test 2026, per area.
 - Choose the first live model on **2025 validation only**: the lowest CRPS per technology. Runners-up
   and LightGBM run in shadow.
-- Added rigour (missing in `rfb`): 3 seeds for the fine-tuned models, a Diebold-Mariano test or
-  bootstrap confidence intervals between models, and a calibration check (how often actuals fall in
-  each band).
+- Added rigour (missing in `rfb`): a Diebold-Mariano test and bootstrap confidence intervals between
+  models, and a calibration check (how often actuals fall in each band).
 
 **Done when:** `results.md` can be regenerated from the stored predictions, and the first live model
 is chosen and saved.
@@ -325,18 +333,18 @@ pushed commit.
 python -m rfl.backtest.jobs upload                          # data/benchmark -> ClearML dataset
 python -m rfl.backtest.jobs local                           # persistence
 python -m rfl.backtest.jobs zeroshot --queue v100-1         # Chronos-2, TiRex-2, t0-gamma; with and without weather
+python -m rfl.backtest.jobs transfer --queue v100-1         # the same three with the earlier benchmark's LoRA weights
 python -m rfl.backtest.jobs lgbm --queue default            # LightGBM
 python -m rfl.backtest.jobs fetch                           # results -> data/predictions
-python -m rfl.backtest.jobs finetune --queue v100-1         # best 3 zero-shot models (val CRPS), seeds 42, 1, 2
-python -m rfl.backtest.jobs fetch
 python -m rfl.backtest.select                               # docs/live_model.json
 python -m rfl.core.report                                   # docs/results.md
 ```
 
-`python -m rfl.backtest.jobs status` shows every task. Choices made in the code: the fine-tuned
-models are the best three zero-shot models on validation CRPS; a model with several seeds is
-scored by its mean, and the seed with the lowest validation CRPS is the one that goes live; the
-shadows are the next two models plus LightGBM.
+`python -m rfl.backtest.jobs status` shows every task. Choices made in the code: the transfer
+weights for each model and technology come from the newest finished task in the earlier
+benchmark's ClearML project that holds them; the shadows are the next two models plus LightGBM.
+The fine-tuning code (`rfl.core.finetune`, with `--seed`) stays: it loads the transferred weights,
+and it is there if fine-tuning is wanted later.
 
 ### Phase 3: Live pipeline (about 1 week)
 
@@ -430,7 +438,7 @@ issue day 2026-12-01 to 12-14 issued by LightGBM, no check errors.
 - A technical post covering:
   - backtest against live results;
   - what the as-issued weather changed compared with short-range weather;
-  - fine-tuning against zero-shot;
+  - transferred fine-tuned models against zero-shot;
   - the cost chart;
   - incidents from live operation and how they were handled.
 
@@ -496,7 +504,7 @@ Renewable-Forecast-Live/
 |---|---|---|
 | Daily jobs | GitHub Actions | Free (public repository) |
 | Inference | CPU on the Actions runner | Free |
-| Fine-tuning (phase 2 and monthly) | One GPU for a few hours. Options: Kaggle or Colab GPUs, a short cloud GPU rental, or ClearML with your own agent | Free, or a few euros a month |
+| GPU inference (phase 2) and training | ClearML (decided 2026-12-18): training and GPU runs go to the ClearML server as jobs, never to the local machine. No fine-tuning in phase 2 | Free |
 | Experiment tracking | ClearML (free hosted tier) with `rfb.remote` | Free |
 | Model files | Hugging Face Hub | Free |
 | Dashboard | Streamlit Community Cloud or Hugging Face Spaces | Free |
@@ -518,7 +526,7 @@ personal project. Confirm before using them; otherwise use one of the options ab
 | 4 | Capacity source per area | Decided 2026-12-16: Marktstammdatenregister, daily, as known at the time; SMARD's yearly values only as a check (3.2) |
 | 5 | Publication delay at 09:00 | Measure in phase 1; context end follows |
 | 6 | Only one year (2024) for training in the validation run, and weather only from 2024-01-20 (wind at hub height from 2024-02-17) | Accepted; the refit uses 2024–2025, retraining adds more |
-| 7 | GPU for fine-tuning | See 8 |
+| 7 | GPU | Decided 2026-12-18: ClearML (see 8); no fine-tuning in phase 2 |
 | 8 | API terms and model licences | Checked 2026-12-15: all allow it, with attribution ([docs/terms.md](docs/terms.md)). Recheck before the first public release. |
 | 9 | Grid-area weather from points | v1 mean of points, v2 capacity weights |
 | 10 | GitHub Actions cron delays | Cut-off enforced on data, two scheduled runs, alert at 10:00 |
@@ -531,7 +539,7 @@ personal project. Confirm before using them; otherwise use one of the options ab
 |---|---|
 | 1 | 0 Setup, start of 1 Data |
 | 2 | 1 Data |
-| 3–4 | 2 Backtest (fine-tuning runs alongside) |
+| 3–4 | 2 Backtest |
 | 5 | 3 Live pipeline |
 | 6 | 4 Registry, shadow models, dashboard |
 | 7 | 5 Serving and cost |

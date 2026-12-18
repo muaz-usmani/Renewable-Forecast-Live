@@ -43,6 +43,11 @@ Made for the backtest (phase 2):
 - **ClearML jobs.** `remote.launch --job lgbm` (with `remote/lgbm_task.py`) trains LightGBM on an
   agent, installing only the base packages. `lgbm.main` is split into `build_parser` and `write`
   for it. `launch.main` and `upload_data.main` return the task and dataset id.
+- **Transfer test.** `remote.launch --job transfer` (with `remote/transfer_task.py`) runs
+  `rfl.backtest.transfer` on an agent: the earlier benchmark's refit LoRA weights, fetched from
+  its ClearML tasks, predict this project's data. No fine-tuning runs in this project.
+- **Report.** `report.py` also knows the transfer models (`<model>_transfer_cov`), shown as
+  *LoRA fine-tuned elsewhere*.
 - **Report.** `report.py` writes `docs/results.md`: grid areas by name (the site aliases are
   gone), the weather note for forecasts as issued, seeds combined, a 95 % bootstrap interval, a
   Diebold-Mariano test against the best model, calibration tables, the live-model choice, and the

@@ -1,14 +1,16 @@
 """Run phase 2's backtest: training and GPU work on ClearML, the rest here (README 5).
 
-Steps, in order; each records what it did in data/backtest/jobs.json:
+No model is fine-tuned in this project. Steps; each records what it did in data/backtest/jobs.json:
 
     upload     data/benchmark -> a ClearML dataset (again after every rebuild)
     local      persistence for val and test (a rule, nothing is trained: runs here in seconds)
     zeroshot   queue Chronos-2, TiRex-2 and t0-gamma, with and without weather, val and test
+    transfer   queue the transfer test (rfl.backtest.transfer): the same three models with the LoRA
+               weights fine-tuned in the earlier private benchmark, as they are, with this
+               dataset's weather. The weights are the refit of the newest finished task in that
+               benchmark's ClearML project (--source-project) that holds them.
     lgbm       queue LightGBM (CPU)
-    fetch      download the results of every finished task into data/predictions and data/finetune
-    finetune   rank the zero-shot models on validation CRPS (with weather where the model takes it)
-               and queue LoRA fine-tuning of the best --top, each with every --seeds
+    fetch      download the results of every finished task into data/predictions
     status     the state of every recorded task
 
 Then python -m rfl.backtest.select chooses the live model and python -m rfl.core.report writes
@@ -17,9 +19,8 @@ docs/results.md. The agent clones the pushed commit, so commit and push before q
     python -m rfl.backtest.jobs upload
     python -m rfl.backtest.jobs local
     python -m rfl.backtest.jobs zeroshot --queue v100-1
+    python -m rfl.backtest.jobs transfer --queue v100-1
     python -m rfl.backtest.jobs lgbm --queue default
-    python -m rfl.backtest.jobs fetch
-    python -m rfl.backtest.jobs finetune --queue v100-1 --top 3 --seeds 42 1 2
     python -m rfl.backtest.jobs fetch
 """
 
@@ -31,14 +32,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-import pandas as pd
-
-from rfl.core.evaluate import evaluate
-from rfl.core.finetune.cli import SEED
+from rfl.backtest.transfer import weights_name
 
 STATE = Path("data/backtest/jobs.json")
 ZEROSHOT_MODELS = ("chronos2", "tirex2", "t0")
-FINETUNE_SEEDS = (SEED, 1, 2)
+SOURCE_PROJECT = "Renewable-Forecast-Benchmark"  # the earlier benchmark's ClearML project
 DONE = {"completed", "published"}
 FAILED = {"failed", "stopped", "closed"}
 
@@ -75,22 +73,25 @@ def queue(state: dict[str, Any], args: argparse.Namespace, job: str, model: str 
         save_state(state, args.state)
 
 
-def rank_zeroshot(pred_dir: Path, data_dir: Path, models=ZEROSHOT_MODELS) -> list[tuple[str, float]]:
-    """Zero-shot models by validation CRPS (mean over technologies), best first.
+def newest_with(tasks: list[dict[str, Any]], artifact: str) -> dict[str, Any] | None:
+    """The most recently completed task that holds the artifact."""
+    have = [t for t in tasks if artifact in t["artifacts"]]
+    return max(have, key=lambda t: t["completed"]) if have else None
 
-    The weather variant is used where it exists, since fine-tuning always uses weather.
-    """
-    from rfl.core.dataset import load_benchmark
 
-    series, forecasts, _ = load_benchmark(data_dir)
-    out = []
-    for m in models:
-        path = next((p for p in (pred_dir / f"{m}_cov_val.parquet", pred_dir / f"{m}_nocov_val.parquet") if p.exists()), None)
-        if path is None:
-            continue
-        r = evaluate(pd.read_parquet(path), series, forecasts, "val")
-        out.append((m, float(r.technologies["crps"].mean())))
-    return sorted(out, key=lambda x: x[1])
+def source_tasks(project: str, model: str) -> dict[str, str]:
+    """Per technology, the id of the newest finished task in the project with the model's refit weights."""
+    from clearml import Task
+
+    found = [{"id": t.id, "completed": str(t.data.completed), "artifacts": set(t.artifacts)}
+             for t in Task.get_tasks(project_name=project, task_filter={"status": ["completed", "published"]})]
+    out = {}
+    for tech in ("pv", "wind"):
+        t = newest_with(found, weights_name(model, tech))
+        if t is None:
+            raise SystemExit(f"no finished task in {project} holds {weights_name(model, tech)}")
+        out[tech] = t["id"]
+    return out
 
 
 def cmd_upload(state: dict[str, Any], args: argparse.Namespace) -> None:
@@ -123,15 +124,11 @@ def cmd_lgbm(state: dict[str, Any], args: argparse.Namespace) -> None:
     queue(state, args, "lgbm")
 
 
-def cmd_finetune(state: dict[str, Any], args: argparse.Namespace) -> None:
-    ranked = rank_zeroshot(args.predictions, args.data)
-    if not ranked:
-        raise SystemExit("no zero-shot validation predictions to rank: queue zeroshot and fetch first")
-    print("Zero-shot validation CRPS: " + ", ".join(f"{m} {100 * c:.2f} %" for m, c in ranked))
-    chosen = [m for m, _ in ranked[: args.top]]
-    for m in chosen:
-        for seed in args.seeds:
-            queue(state, args, "finetune", m, ["--seed", str(seed)], seed=seed)
+def cmd_transfer(state: dict[str, Any], args: argparse.Namespace) -> None:
+    for m in args.models:
+        src = source_tasks(args.source_project, m)
+        print(f"{m}: weights from task {src['pv']} (pv) and {src['wind']} (wind)")
+        queue(state, args, "transfer", m, ["--pv-task", src["pv"], "--wind-task", src["wind"]], weights_from=src)
 
 
 def cmd_fetch(state: dict[str, Any], args: argparse.Namespace) -> None:
@@ -160,17 +157,16 @@ def cmd_status(state: dict[str, Any], args: argparse.Namespace) -> None:
         print(f"  {t['id']}  {t['job']:<9} {t.get('model') or '':<9}{seed:<9} {status:<11} fetched: {t.get('fetched') or 'no'}")
 
 
-COMMANDS = {"upload": cmd_upload, "local": cmd_local, "zeroshot": cmd_zeroshot, "lgbm": cmd_lgbm,
-            "fetch": cmd_fetch, "finetune": cmd_finetune, "status": cmd_status}
+COMMANDS = {"upload": cmd_upload, "local": cmd_local, "zeroshot": cmd_zeroshot, "transfer": cmd_transfer,
+            "lgbm": cmd_lgbm, "fetch": cmd_fetch, "status": cmd_status}
 
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("command", choices=list(COMMANDS))
-    p.add_argument("--queue", help="ClearML queue (zeroshot, finetune: a GPU queue; lgbm: any)")
-    p.add_argument("--models", nargs="+", default=list(ZEROSHOT_MODELS), choices=list(ZEROSHOT_MODELS), help="zeroshot")
-    p.add_argument("--top", type=int, default=3, help="finetune: how many of the best zero-shot models")
-    p.add_argument("--seeds", type=int, nargs="+", default=list(FINETUNE_SEEDS), help="finetune: one run per seed")
+    p.add_argument("--queue", help="ClearML queue (zeroshot, transfer: a GPU queue; lgbm: any)")
+    p.add_argument("--models", nargs="+", default=list(ZEROSHOT_MODELS), choices=list(ZEROSHOT_MODELS), help="zeroshot, transfer")
+    p.add_argument("--source-project", default=SOURCE_PROJECT, help="transfer: ClearML project holding the earlier weights")
     p.add_argument("--force", action="store_true", help="fetch: download again, overwriting local files")
     p.add_argument("--dry-run", action="store_true", help="print what would be queued, queue nothing")
     p.add_argument("--data", type=Path, default=Path("data/benchmark"))
@@ -181,7 +177,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> None:
     args = build_parser().parse_args(argv)
-    if args.command in ("zeroshot", "lgbm", "finetune") and not args.queue:
+    if args.command in ("zeroshot", "transfer", "lgbm") and not args.queue:
         raise SystemExit(f"{args.command} needs --queue")
     COMMANDS[args.command](load_state(args.state), args)
 

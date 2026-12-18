@@ -2,14 +2,9 @@
 
 import json
 
-import numpy as np
-import pandas as pd
 import pytest
-from synthetic import build
 
 from rfl.backtest import jobs
-from rfl.core.dataset import delivery_rows
-from rfl.core.evaluate import QCOLS
 from rfl.core.finetune import cli
 from rfl.core.remote import launch
 
@@ -45,7 +40,7 @@ def test_task_specs():
 def test_lgbm_job_installs_no_model_packages():
     names = {launch.package_name(r) for r in launch.requirements("lgbm")}
     assert {"lightgbm", "pandas", "clearml"} <= names and not {"chronos-forecasting", "peft"} & names
-    assert set(launch.REMOTE_SCRIPTS) == {"finetune", "zeroshot", "lgbm"}
+    assert set(launch.REMOTE_SCRIPTS) == {"finetune", "zeroshot", "lgbm", "transfer"}
 
 
 def test_queue_records_every_task(tmp_path, monkeypatch):
@@ -68,24 +63,29 @@ def test_queue_needs_an_uploaded_dataset(tmp_path):
         jobs.main(["lgbm", "--queue", "cpu", "--state", str(tmp_path / "none.json")])
 
 
-def test_finetune_queues_the_best_zero_shot_models_with_every_seed(tmp_path, monkeypatch):
-    series, forecasts = build("2024-01-01", "2024-02-29")
-    monkeypatch.setattr("rfl.core.dataset.load_benchmark", lambda _: (series, forecasts, {}))
-    f = forecasts[forecasts.scored & (forecasts.split == "val")]
-    rows = series.iloc[delivery_rows(f).ravel()]
-    for model, err in (("chronos2_cov", 0.05), ("tirex2_cov", 0.02), ("t0_nocov", 0.03)):
-        pred = pd.DataFrame({"site": rows["site"].to_numpy(), "issue_time": np.repeat(f["issue_time"].to_numpy(), 96),
-                             "time": rows["time"].to_numpy()})
-        pred[QCOLS] = np.repeat(rows["target"].fillna(0).to_numpy()[:, None] + err, len(QCOLS), axis=1)
-        pred.to_parquet(tmp_path / f"{model}_val.parquet")
-    assert [m for m, _ in jobs.rank_zeroshot(tmp_path, tmp_path)] == ["tirex2", "t0", "chronos2"]
+def test_transfer_weights_come_from_the_newest_task_that_has_them():
+    tasks = [{"id": "old", "completed": "2026-12-11 12:50", "artifacts": {"tirex2_wind_refit.pt"}},
+             {"id": "new", "completed": "2026-12-12 00:36", "artifacts": {"tirex2_pv_refit.pt", "tirex2_wind_refit.pt"}},
+             {"id": "other", "completed": "2026-12-13 00:00", "artifacts": {"t0_pv_refit.pt"}}]
+    assert jobs.newest_with(tasks, "tirex2_wind_refit.pt")["id"] == "new"
+    assert jobs.newest_with(tasks, "chronos2_pv_refit.pt") is None
 
+
+def test_transfer_queues_each_model_with_its_weights(tmp_path, monkeypatch):
+    monkeypatch.setattr(jobs, "source_tasks", lambda project, m: {"pv": f"{m}-pv", "wind": f"{m}-wind"})
     calls = []
     monkeypatch.setattr(launch, "main", lambda argv: calls.append(argv) or f"task{len(calls)}")
     state_path = tmp_path / "jobs.json"
     jobs.save_state({"dataset_id": "ds1", "tasks": []}, state_path)
-    jobs.main(["finetune", "--queue", "gpu", "--top", "2", "--seeds", "42", "7", "--predictions", str(tmp_path),
-               "--state", str(state_path)])
-    queued = [(t["model"], t["seed"]) for t in json.loads(state_path.read_text())["tasks"]]
-    assert queued == [("tirex2", 42), ("tirex2", 7), ("t0", 42), ("t0", 7)]
-    assert calls[1][-3:] == ["--", "--seed", "7"]
+    jobs.main(["transfer", "--queue", "gpu", "--models", "chronos2", "t0", "--state", str(state_path)])
+    tasks = json.loads(state_path.read_text())["tasks"]
+    assert [(t["job"], t["model"], t["weights_from"]["wind"]) for t in tasks] == [
+        ("transfer", "chronos2", "chronos2-wind"), ("transfer", "t0", "t0-wind")]
+    assert calls[0][-5:] == ["--", "--pv-task", "chronos2-pv", "--wind-task", "chronos2-wind"]
+
+
+def test_transfer_task_spec():
+    name, args = launch.task_spec("transfer", "t0", "both", ["--pv-task", "a", "--wind-task", "b"])
+    assert name == "transfer t0" and dict(args) == {"model": "t0", "pv_task": "a", "wind_task": "b"}
+    with pytest.raises(SystemExit):
+        launch.task_spec("transfer", "t0", "pv", [])
