@@ -1,0 +1,53 @@
+{
+  "model": "lightgbm",
+  "asset_type": "wind",
+  "rounds": {
+    "q10": 136,
+    "q20": 102,
+    "q30": 105,
+    "q40": 106,
+    "q50": 117,
+    "q60": 82,
+    "q70": 96,
+    "q80": 86,
+    "q90": 104
+  },
+  "features": [
+    "temperature_2m",
+    "wind_speed_10m",
+    "wind_speed_80m",
+    "wind_speed_120m",
+    "wind_direction_10m_sin",
+    "wind_direction_10m_cos",
+    "wind_direction_80m_sin",
+    "wind_direction_80m_cos",
+    "wind_direction_120m_sin",
+    "wind_direction_120m_cos",
+    "wind_gusts_10m",
+    "surface_pressure",
+    "wind_speed_120m_spread",
+    "solar_elevation",
+    "solar_azimuth",
+    "tod_sin",
+    "tod_cos",
+    "doy_sin",
+    "doy_cos",
+    "site"
+  ],
+  "sites": [
+    "50Hertz_wind_onshore",
+    "Amprion_wind_onshore",
+    "TenneT_wind_onshore",
+    "TransnetBW_wind_onshore"
+  ],
+  "trained_on": "2024\u20132025",
+  "rounds_from": "early stopping on 2025",
+  "benchmark_files": {
+    "series.parquet": "10145399782ba5f830e2e173777b59b10f08ea0bd8d84dc5b760516182e26cec",
+    "forecasts.parquet": "a76c59ec4c7e3dae6198373d61b3c53bf461fd35313e72465eef435bf94cea1a"
+  },
+  "trained_utc": "2026-12-18T09:49:53+00:00",
+  "code_commit": "a61a054",
+  "seconds": 40,
+  "version": "773a75ca26ea"
+}

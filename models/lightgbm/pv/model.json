@@ -1,0 +1,46 @@
+{
+  "model": "lightgbm",
+  "asset_type": "pv",
+  "rounds": {
+    "q10": 106,
+    "q20": 84,
+    "q30": 81,
+    "q40": 74,
+    "q50": 70,
+    "q60": 71,
+    "q70": 143,
+    "q80": 186,
+    "q90": 186
+  },
+  "features": [
+    "shortwave_radiation",
+    "direct_radiation",
+    "diffuse_radiation",
+    "cloud_cover",
+    "temperature_2m",
+    "shortwave_radiation_spread",
+    "solar_elevation",
+    "solar_azimuth",
+    "tod_sin",
+    "tod_cos",
+    "doy_sin",
+    "doy_cos",
+    "site"
+  ],
+  "sites": [
+    "50Hertz_solar",
+    "Amprion_solar",
+    "TenneT_solar",
+    "TransnetBW_solar"
+  ],
+  "trained_on": "2024\u20132025",
+  "rounds_from": "early stopping on 2025",
+  "benchmark_files": {
+    "series.parquet": "10145399782ba5f830e2e173777b59b10f08ea0bd8d84dc5b760516182e26cec",
+    "forecasts.parquet": "a76c59ec4c7e3dae6198373d61b3c53bf461fd35313e72465eef435bf94cea1a"
+  },
+  "trained_utc": "2026-12-18T09:49:13+00:00",
+  "code_commit": "a61a054",
+  "seconds": 28,
+  "version": "1a14ba8ba742"
+}
