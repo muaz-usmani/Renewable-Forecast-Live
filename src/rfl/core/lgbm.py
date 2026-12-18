@@ -162,23 +162,32 @@ def run(series: pd.DataFrame, forecasts: pd.DataFrame, meta: dict, params=None, 
     return {k: pd.concat(v, ignore_index=True) for k, v in preds.items()}, rounds_used
 
 
-def main() -> None:
+def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--data", type=Path, default=Path("data/benchmark"))
     p.add_argument("--out", type=Path, default=Path("data/predictions"))
-    args = p.parse_args()
+    return p
 
+
+def write(args: argparse.Namespace, saved=lambda path: None) -> None:
+    """Train, predict and write the prediction files; saved(path) is called for every file written."""
     series, forecasts, meta = load_benchmark(args.data)
     preds, rounds = run(series, forecasts, meta)
     args.out.mkdir(parents=True, exist_ok=True)
     for split, df in preds.items():
         df.to_parquet(args.out / f"lightgbm_{split}.parquet", index=False)
+        saved(args.out / f"lightgbm_{split}.parquet")
     info = {
         "training": training_description(),
         "params": PARAMS, "max_rounds": MAX_ROUNDS, "early_stopping_rounds": EARLY_STOPPING_ROUNDS, "rounds": rounds}
     (args.out / "lightgbm_info.json").write_text(json.dumps(info, indent=2), encoding="utf-8")
+    saved(args.out / "lightgbm_info.json")
     print(f"Wrote lightgbm_val.parquet, lightgbm_test.parquet and lightgbm_info.json to {args.out}")
     print(json.dumps(rounds, indent=2))
+
+
+def main(argv: list[str] | None = None) -> None:
+    write(build_parser().parse_args(argv))
 
 
 if __name__ == "__main__":

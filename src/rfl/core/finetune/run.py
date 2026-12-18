@@ -12,6 +12,11 @@ For each technology:
    best validation run (best step x refit examples / validation-run examples). It
    gives the test-year predictions.
 
+--seed sets the LoRA initialisation and the order of the training examples. The
+default seed writes the usual file names; any other seed adds _seed<n> to every file
+(e.g. chronos2_ft_cov_seed1_val.parquet), so the runs of several seeds sit side by
+side and rfl.core.report gives their mean and spread.
+
 The years come from config.toml.
 
 Progress: one line per evaluation (and every --log-every steps) on screen and in
@@ -40,13 +45,14 @@ import torch
 from rfl import config
 from rfl.core.dataset import LEAD_STEPS, delivery_rows, load_benchmark
 from rfl.core.evaluate import QCOLS, QUANTILES
+from rfl.core.finetune.cli import LEARNING_RATES, SEED, run_name
+from rfl.core.finetune.cli import build_parser as _build_parser
 from rfl.core.finetune.examples import ExampleSource
 from rfl.core.finetune.models import LORA_ALPHA, LORA_RANK, MODELS, FineTunable
 from rfl.core.zeroshot.batch import covariate_columns, iter_batches
 from rfl.core.zeroshot.run import postprocess
 
-SEED = 42
-LEARNING_RATES = (2e-5, 1e-4, 5e-4)
+__all__ = ["LEARNING_RATES", "SEED", "Progress", "build_parser", "run", "run_name", "train"]
 TECHS = ("pv", "wind")
 VAL_EVERY_NTH_DAY = 7  # validation subset: scored val-year forecasts on every 7th delivery day
 MIN_DELTA = 1e-5  # CRPS improvement (in capacity units) that resets the patience
@@ -140,6 +146,13 @@ def subset_crps(pred: pd.DataFrame, series: pd.DataFrame, forecasts: pd.DataFram
     return float(per_site.mean())
 
 
+def fresh(model: FineTunable, seed: int) -> None:
+    """Pretrained weights with LoRA layers initialised from the seed."""
+    torch.manual_seed(seed)
+    model.reset()
+    model.module.to(model.device)
+
+
 def train(
     model: FineTunable,
     source: ExampleSource,
@@ -150,6 +163,7 @@ def train(
     label: str,
     *,
     max_steps: int,
+    seed: int = SEED,
     evaluate=None,
     eval_every: int = 0,
     patience: int = 0,
@@ -161,8 +175,8 @@ def train(
     remaining_after: time expected after this run, in seconds, or a function giving it.
     """
     after = remaining_after if callable(remaining_after) else (lambda: remaining_after)
-    torch.manual_seed(SEED)
-    rng = np.random.default_rng(SEED)
+    torch.manual_seed(seed)
+    rng = np.random.default_rng(seed)
     opt = torch.optim.AdamW(model.trainable_parameters(), lr=lr, weight_decay=0.0)
     history: list[dict] = []
     best: dict[str, Any] = {"crps": np.inf, "step": 0, "state": model.lora_state()}
@@ -238,6 +252,7 @@ def training_description() -> dict[str, str]:
 
 def run_tech(model, series, forecasts, meta, tech, args, progress: Progress, techs_left: int) -> dict:
     years = config.splits()
+    run = run_name(model.name, args.seed)
     covariates = covariate_columns(meta, tech)
     source = ExampleSource(series, tech, covariates)
     train_starts, refit_starts = source.start_rows(("train",)), source.start_rows(("train", "val"))
@@ -269,13 +284,12 @@ def run_tech(model, series, forecasts, meta, tech, args, progress: Progress, tec
 
     runs = {}
     for i, lr in enumerate(args.lrs, start=1):
-        model.reset()
-        model.module.to(model.device)
-        label = f"{model.name} [{tech}] lr {lr:g} ({i}/{len(args.lrs)})"
+        fresh(model, args.seed)
+        label = f"{run} [{tech}] lr {lr:g} ({i}/{len(args.lrs)})"
         torch.cuda.reset_peak_memory_stats() if torch.cuda.is_available() else None
         t = time.time()
         result = train(model, source, train_starts, lr, args.batch_size, progress, label, max_steps=args.max_steps,
-                       evaluate=evaluate, eval_every=args.eval_every, patience=args.patience,
+                       seed=args.seed, evaluate=evaluate, eval_every=args.eval_every, patience=args.patience,
                        remaining_after=lambda i=i: remaining(len(args.lrs) - i))
         result["seconds"] = round(time.time() - t, 1)
         result["peak_gpu_gb"] = round(torch.cuda.max_memory_allocated() / 1e9, 2) if torch.cuda.is_available() else None
@@ -285,27 +299,26 @@ def run_tech(model, series, forecasts, meta, tech, args, progress: Progress, tec
 
     best_lr = min(runs, key=lambda lr: runs[lr]["best"]["crps"])
     best_step = runs[best_lr]["best"]["step"]
-    progress.log(f"{model.name} [{tech}]: best lr {best_lr:g}, step {best_step}; predicting all {years.val} forecasts")
-    model.reset()
-    model.module.to(model.device)
+    progress.log(f"{run} [{tech}]: best lr {best_lr:g}, step {best_step}; predicting all {years.val} forecasts")
+    fresh(model, args.seed)
     model.load_lora_state(runs[best_lr]["best"]["state"])
-    common = {"technology": tech, "covariates": covariates, "learning_rate": best_lr, "batch_size": args.batch_size}
-    val_path = model.save(args.work / "models" / f"{model.name}_{tech}_val.pt", **common, steps=best_step,
+    common = {"technology": tech, "covariates": covariates, "learning_rate": best_lr, "batch_size": args.batch_size,
+              "seed": args.seed}
+    val_path = model.save(args.work / "models" / f"{run}_{tech}_val.pt", **common, steps=best_step,
                           trained_on=years.span("train"), used_for=f"{years.val} predictions (validation run, best step)")
     progress.log(f"Saved {val_path}")
     progress.saved(val_path)
     val_pred = predict_forecasts(model, series, val_all, "val", tech, covariates, args.predict_batch_size)
 
     refit_steps = int(round(best_step * len(refit_starts) / max(len(train_starts), 1)))
-    label = f"{model.name} [{tech}] refit lr {best_lr:g}"
-    model.reset()
-    model.module.to(model.device)
+    label = f"{run} [{tech}] refit lr {best_lr:g}"
+    fresh(model, args.seed)
     t = time.time()
     if refit_steps > 0:
         train(model, source, refit_starts, best_lr, args.batch_size, progress, label, max_steps=refit_steps,
-              log_every=args.log_every, remaining_after=later_techs)
+              seed=args.seed, log_every=args.log_every, remaining_after=later_techs)
     refit_seconds = round(time.time() - t, 1)
-    refit_path = model.save(args.work / "models" / f"{model.name}_{tech}_refit.pt", **common, steps=refit_steps,
+    refit_path = model.save(args.work / "models" / f"{run}_{tech}_refit.pt", **common, steps=refit_steps,
                             trained_on=years.span("train", "val"), used_for=f"{years.test} predictions; the model to reuse")
     progress.log(f"{label}: {refit_steps} steps done ({fmt_duration(refit_seconds)}); saved {refit_path}; predicting {years.test}")
     progress.saved(refit_path)
@@ -338,49 +351,37 @@ def run_tech(model, series, forecasts, meta, tech, args, progress: Progress, tec
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--model", required=True, choices=sorted(MODELS))
-    p.add_argument("--tech", choices=["pv", "wind", "both"], default="both")
-    p.add_argument("--lrs", type=float, nargs="+", default=list(LEARNING_RATES))
-    p.add_argument("--batch-size", type=int, default=4, help="training examples per step (4 fits 8 GB for Chronos-2 and t0-gamma; TiRex-2 needs about 14 GB)")
-    p.add_argument("--predict-batch-size", type=int, default=16)
-    p.add_argument("--max-steps", type=int, default=3000)
-    p.add_argument("--eval-every", type=int, default=200)
-    p.add_argument("--patience", type=int, default=5, help="evaluations without improvement before stopping")
-    p.add_argument("--log-every", type=int, default=50)
-    p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
-    p.add_argument("--data", type=Path, default=Path("data/benchmark"))
-    p.add_argument("--work", type=Path, default=Path("data/finetune"))
-    p.add_argument("--out", type=Path, default=Path("data/predictions"))
-    return p
+    return _build_parser(__doc__)
 
 
 def run(args: argparse.Namespace, progress_cls=Progress) -> None:
     """Fine-tune one model for the chosen technologies; progress_cls(work_dir, model, plan) tracks it."""
     techs = list(TECHS) if args.tech == "both" else [args.tech]
-    plan = {"techs": techs, "learning_rates": args.lrs, "max_steps": args.max_steps, "eval_every": args.eval_every,
+    args.device = args.device or ("cuda" if torch.cuda.is_available() else "cpu")
+    run_stem = run_name(args.model, args.seed)
+    plan = {"techs": techs, "seed": args.seed, "learning_rates": args.lrs, "max_steps": args.max_steps, "eval_every": args.eval_every,
             "patience": args.patience, "batch_size": args.batch_size, "lora": {"rank": LORA_RANK, "alpha": LORA_ALPHA}}
-    progress = progress_cls(args.work, args.model, plan)
-    progress.log(f"Fine-tuning {args.model}: {json.dumps(plan)}")
+    progress = progress_cls(args.work, run_stem, plan)
+    progress.log(f"Fine-tuning {run_stem}: {json.dumps(plan)}")
     series, forecasts, meta = load_benchmark(args.data)
     model = MODELS[args.model](args.device)
 
     for i, tech in enumerate(techs):
         res = run_tech(model, series, forecasts, meta, tech, args, progress, techs_left=len(techs) - i - 1)
         for split in ("val", "test"):
-            path = args.work / f"{args.model}_{tech}_{split}.parquet"
+            path = args.work / f"{run_stem}_{tech}_{split}.parquet"
             res[f"{split}_pred"].to_parquet(path, index=False)
             progress.saved(path)
-        info_path = args.work / f"{args.model}_{tech}_info.json"
+        info_path = args.work / f"{run_stem}_{tech}_info.json"
         info_path.write_text(json.dumps(res["info"], indent=2, default=float), encoding="utf-8")
         progress.saved(info_path)
         progress.update(done_techs=techs[: i + 1])
 
     # Assemble the benchmark prediction files once both technologies exist.
-    parts = {t: [args.work / f"{args.model}_{t}_{s}.parquet" for s in ("val", "test")] for t in TECHS}
+    parts = {t: [args.work / f"{run_stem}_{t}_{s}.parquet" for s in ("val", "test")] for t in TECHS}
     if all(path.exists() for paths in parts.values() for path in paths):
         args.out.mkdir(parents=True, exist_ok=True)
-        stem = f"{args.model}_ft_cov"
+        stem = "_".join([f"{args.model}_ft_cov", *([] if args.seed == SEED else [f"seed{args.seed}"])])
         for j, split in enumerate(("val", "test")):
             path = args.out / f"{stem}_{split}.parquet"
             pd.concat([pd.read_parquet(parts[t][j]) for t in TECHS], ignore_index=True).to_parquet(path, index=False)
@@ -389,8 +390,9 @@ def run(args: argparse.Namespace, progress_cls=Progress) -> None:
             "model": model.display_name,
             "checkpoint": model.checkpoint,
             "training": training_description(),
+            "seed": args.seed,
             "plan": plan,
-            "technologies": {t: json.loads((args.work / f"{args.model}_{t}_info.json").read_text(encoding="utf-8")) for t in TECHS},
+            "technologies": {t: json.loads((args.work / f"{run_stem}_{t}_info.json").read_text(encoding="utf-8")) for t in TECHS},
         }
         (args.out / f"{stem}.json").write_text(json.dumps(info, indent=2), encoding="utf-8")
         progress.saved(args.out / f"{stem}.json")

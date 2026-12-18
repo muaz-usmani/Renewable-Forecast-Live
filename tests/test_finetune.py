@@ -134,3 +134,23 @@ def test_load_refuses_mismatched_layout(tmp_path, monkeypatch):
     monkeypatch.setattr(Tiny, "targets", ["other"])
     with pytest.raises(ValueError, match="LoRA layout"):
         models.load_finetuned(path, device="cpu")
+
+
+def test_seed_sets_lora_initialisation_and_training(series, tmp_path):
+    from rfl.core.finetune.run import fresh
+
+    m = Tiny("cpu")
+
+    def init(seed):
+        fresh(m, seed)
+        return m.net.bias.item()
+
+    assert init(1) == init(1) and init(1) != init(2)  # Tiny's bias is its random "LoRA" initialisation
+    src = ExampleSource(series, "wind", ["temperature_2m"])
+
+    def trained(seed):
+        fresh(m, seed)
+        train(m, src, src.start_rows(("train",)), 0.05, 4, Progress(tmp_path, "tiny", {}), "tiny", max_steps=10, seed=seed)
+        return m.net.bias.item()
+
+    assert trained(3) == trained(3) and trained(3) != trained(4)

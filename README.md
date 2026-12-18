@@ -4,7 +4,7 @@ A live, day-ahead forecasting system for German solar and wind generation. It ru
 supervision, scores itself, and swaps models only when a new one has earned it. It builds on the
 methods and code of Renewable-Forecast-Benchmark (`rfb`), but uses public data only.
 
-This file is the plan. Nothing is built yet.
+This file is the plan, with what is done marked in each phase (section 5).
 
 ---
 
@@ -253,6 +253,9 @@ weather variables).
 | `live/models.py` | Until the registry: LightGBM trained as the live model (rounds from 2024→2025, refit on 2024–2025), saved with a version; persistence |
 | `live/score.py` | Score the forecasts whose day has been published (CRPS, MAE and bias of the median, share inside the 10–90 % band); a site-day without a forecast is a failure |
 | `live/replay.py`, `live/report.py` | Proxy live test: the daily run replayed for past days, scored, and an HTML report (`data/replay/report.html`) |
+| `backtest/jobs.py` | Phase 2 in one place: uploads `data/benchmark` to ClearML, queues the zero-shot, LightGBM and fine-tuning runs (fine-tuning: the best zero-shot models, 3 seeds each), fetches their results; persistence runs locally |
+| `backtest/stats.py` | Daily CRPS, Diebold-Mariano test (Newey-West variance), block-bootstrap intervals, calibration (share below each quantile, 80 % and 60 % band coverage) |
+| `backtest/select.py` | The first live model per technology, on the val year only; writes `docs/live_model.json` |
 | `registry.py` | Models with version, data version, code commit, validation scores and status (live, shadow, retired) |
 | `monitor/` | Dashboard app and alert rules |
 | `serve/` | FastAPI service and Dockerfile |
@@ -313,6 +316,27 @@ SMARD publishes at 09:00.
 
 **Done when:** `results.md` can be regenerated from the stored predictions, and the first live model
 is chosen and saved.
+
+**How it runs (added 2026-12-18).** Every model that is trained or needs a GPU runs on ClearML;
+only persistence, which learns nothing, runs locally. Commit and push first: the agent clones the
+pushed commit.
+
+```
+python -m rfl.backtest.jobs upload                          # data/benchmark -> ClearML dataset
+python -m rfl.backtest.jobs local                           # persistence
+python -m rfl.backtest.jobs zeroshot --queue v100-1         # Chronos-2, TiRex-2, t0-gamma; with and without weather
+python -m rfl.backtest.jobs lgbm --queue default            # LightGBM
+python -m rfl.backtest.jobs fetch                           # results -> data/predictions
+python -m rfl.backtest.jobs finetune --queue v100-1         # best 3 zero-shot models (val CRPS), seeds 42, 1, 2
+python -m rfl.backtest.jobs fetch
+python -m rfl.backtest.select                               # docs/live_model.json
+python -m rfl.core.report                                   # docs/results.md
+```
+
+`python -m rfl.backtest.jobs status` shows every task. Choices made in the code: the fine-tuned
+models are the best three zero-shot models on validation CRPS; a model with several seeds is
+scored by its mean, and the seed with the lowest validation CRPS is the one that goes live; the
+shadows are the next two models plus LightGBM.
 
 ### Phase 3: Live pipeline (about 1 week)
 
@@ -454,6 +478,7 @@ Renewable-Forecast-Live/
     build.py
     rebuild.py
     registry.py
+    backtest/          jobs (ClearML runs), stats, select
     live/              forecast, models, score, replay, report
     serve/             FastAPI app
   monitor/             dashboard app

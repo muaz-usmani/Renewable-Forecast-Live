@@ -1,4 +1,4 @@
-"""Queue a fine-tuning (default) or zero-shot run on a ClearML agent.
+"""Queue a fine-tuning (default), zero-shot or LightGBM run on a ClearML agent.
 
 The agent clones this repository at the current commit, so commit and push first.
 Arguments after -- go unchanged to rfl.core.finetune, or with --job zeroshot to
@@ -7,6 +7,10 @@ rfl.core.zeroshot (e.g. -- --batch-size 8, or -- --covariates yes --split test).
     .venv\\Scripts\\python -m rfl.core.remote.launch --model chronos2 --queue <queue> --dataset-id <id>
     .venv\\Scripts\\python -m rfl.core.remote.launch --model t0 --queue <queue> --dataset-id <id> -- --batch-size 8
     .venv\\Scripts\\python -m rfl.core.remote.launch --job zeroshot --model tirex2 --queue <queue> --dataset-id <id> -- --covariates yes
+    .venv\\Scripts\\python -m rfl.core.remote.launch --model chronos2 --queue <queue> --dataset-id <id> -- --seed 1
+    .venv\\Scripts\\python -m rfl.core.remote.launch --job lgbm --queue <cpu queue> --dataset-id <id>
+
+rfl.backtest.jobs queues all of phase 2's runs with this module.
 """
 
 from __future__ import annotations
@@ -19,7 +23,8 @@ import tomllib
 
 from rfl.core.remote import PROJECT, ROOT
 
-REMOTE_SCRIPTS = {"finetune": "src/rfl/core/remote/task.py", "zeroshot": "src/rfl/core/remote/zeroshot_task.py"}
+REMOTE_SCRIPTS = {"finetune": "src/rfl/core/remote/task.py", "zeroshot": "src/rfl/core/remote/zeroshot_task.py",
+                  "lgbm": "src/rfl/core/remote/lgbm_task.py"}
 MODELS = ["chronos2", "t0", "tirex2"]  # TTM-R3 needs its own environment (README)
 # PyTorch >= 2.8 for tirex-2 (chronos-forecasting 3 needs >= 2.7). CUDA 12.6 builds still
 # run on V100 (Volta); the CUDA 12.8 builds of PyTorch >= 2.8 do not.
@@ -31,11 +36,11 @@ def package_name(requirement: str) -> str:
     return re.split(r"[\[<>=!~; ]", requirement, maxsplit=1)[0].lower()
 
 
-def requirements() -> list[str]:
-    """The packages the agent installs: pyproject dependencies + zeroshot + remote extras."""
+def requirements(job: str = "finetune") -> list[str]:
+    """The packages the agent installs: pyproject dependencies + remote extra, + zeroshot extra for the GPU jobs."""
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     extras = project["optional-dependencies"]
-    reqs = project["dependencies"] + extras["zeroshot"] + extras["remote"]
+    reqs = project["dependencies"] + ([] if job == "lgbm" else extras["zeroshot"]) + extras["remote"]
     return [r for r in reqs if package_name(r) not in SKIP_PACKAGES]
 
 
@@ -48,7 +53,7 @@ def arg_overrides(parser: argparse.ArgumentParser, model: str, extra: list[str])
 
 def finetune_overrides(model: str, tech: str, extra: list[str]) -> list[tuple[str, str]]:
     """rfl.core.finetune arguments as ClearML Args."""
-    from rfl.core.finetune.run import build_parser
+    from rfl.core.finetune.cli import build_parser
 
     return arg_overrides(build_parser(), model, ["--tech", tech, *extra])
 
@@ -58,6 +63,27 @@ def zeroshot_overrides(model: str, extra: list[str]) -> list[tuple[str, str]]:
     from rfl.core.zeroshot.run import build_parser
 
     return arg_overrides(build_parser(), model, extra)
+
+
+def task_spec(job: str, model: str | None, tech: str, extra: list[str]) -> tuple[str, list[tuple[str, str]]]:
+    """The task name and its ClearML Args (without the dataset id)."""
+    if job == "lgbm":
+        if model or tech != "both" or extra:
+            raise SystemExit("--job lgbm takes no --model, --tech or extra arguments")
+        return "lightgbm", []
+    if not model:
+        raise SystemExit(f"--job {job} needs --model")
+    if job == "finetune":
+        from rfl.core.finetune.cli import build_parser as ft_parser
+
+        seed = vars(ft_parser().parse_args(["--model", model, *extra]))["seed"]
+        return f"finetune {model} {tech} seed={seed}", finetune_overrides(model, tech, extra)
+    if tech != "both":
+        raise SystemExit("--tech is for fine-tuning; a zero-shot run covers both technologies")
+    from rfl.core.zeroshot.run import build_parser as zs_parser
+
+    d = vars(zs_parser().parse_args(["--model", model, *extra]))
+    return f"zeroshot {model} covariates={d['covariates']} split={d['split']}", zeroshot_overrides(model, extra)
 
 
 def secret(name: str) -> str | None:
@@ -87,10 +113,11 @@ def git_state() -> dict:
     return {"repo": git("remote", "get-url", "origin"), "branch": git("rev-parse", "--abbrev-ref", "HEAD"), "commit": commit}
 
 
-def main(argv: list[str] | None = None) -> None:
+def main(argv: list[str] | None = None) -> str | None:
+    """Queue one run; returns its task id (None on --dry-run)."""
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--job", choices=sorted(REMOTE_SCRIPTS), default="finetune")
-    p.add_argument("--model", required=True, choices=MODELS)
+    p.add_argument("--model", choices=MODELS, help="for the finetune and zeroshot jobs")
     p.add_argument("--tech", choices=["pv", "wind", "both"], default="both", help="fine-tuning only")
     p.add_argument("--queue", required=True, help="ClearML queue served by a GPU agent")
     p.add_argument("--dataset-id", required=True, help="from rfl.core.remote.upload_data")
@@ -103,18 +130,8 @@ def main(argv: list[str] | None = None) -> None:
     args, extra = p.parse_known_args(argv)
     extra = [a for a in extra if a != "--"]
 
-    if args.job == "zeroshot" and args.tech != "both":
-        raise SystemExit("--tech is for fine-tuning; a zero-shot run covers both technologies")
+    task_name, overrides = task_spec(args.job, args.model, args.tech, extra)
     git_info = git_state()
-    if args.job == "finetune":
-        overrides = finetune_overrides(args.model, args.tech, extra)
-        task_name = f"finetune {args.model} {args.tech}"
-    else:
-        from rfl.core.zeroshot.run import build_parser
-
-        overrides = zeroshot_overrides(args.model, extra)
-        d = vars(build_parser().parse_args(["--model", args.model, *extra]))
-        task_name = f"zeroshot {args.model} covariates={d['covariates']} split={d['split']}"
     overrides += [("dataset_id", args.dataset_id)]
     docker_args = None
     if args.git_token_env:
@@ -126,12 +143,12 @@ def main(argv: list[str] | None = None) -> None:
     spec = dict(
         project_name=PROJECT,
         task_name=task_name,
-        task_type="training" if args.job == "finetune" else "inference",
+        task_type="inference" if args.job == "zeroshot" else "training",
         repo=git_info["repo"],
         branch=git_info["branch"],
         commit=git_info["commit"],
         script=REMOTE_SCRIPTS[args.job],
-        packages=requirements(),
+        packages=requirements(args.job),
         docker=args.docker,
         docker_args=docker_args,
         argparse_args=overrides,
@@ -140,7 +157,7 @@ def main(argv: list[str] | None = None) -> None:
     shown = {k: ("<token>" if k == "docker_args" and v else v) for k, v in spec.items()}
     print("\n".join(f"{k}: {v}" for k, v in shown.items()))
     if args.dry_run:
-        return
+        return None
 
     from clearml import Task
 
@@ -148,6 +165,7 @@ def main(argv: list[str] | None = None) -> None:
     Task.enqueue(task, queue_name=args.queue)
     print(f"Queued task {task.id} on {args.queue}")
     print(task.get_output_log_web_page())
+    return task.id
 
 
 if __name__ == "__main__":

@@ -74,13 +74,17 @@ def scoring_points(series: pd.DataFrame, forecasts: pd.DataFrame, split: str) ->
     return pts.drop(columns="scored_step").reset_index(drop=True)
 
 
-def evaluate(
+def score_points(
     predictions: pd.DataFrame,
     series: pd.DataFrame,
     forecasts: pd.DataFrame,
     split: str,
-) -> Result:
-    """Score predictions on one split. Every scored forecast must be complete."""
+) -> tuple[pd.DataFrame, int]:
+    """Every scored point with its actual value, sorted quantiles, CRPS and squared error of the median.
+
+    Returns the points and the number of rows whose quantiles crossed (sorted before scoring).
+    Every scored forecast must be complete.
+    """
     missing_cols = [c for c in KEY + QCOLS if c not in predictions.columns]
     if missing_cols:
         raise ValueError(f"predictions lack columns: {missing_cols}")
@@ -106,8 +110,19 @@ def evaluate(
     q = np.sort(q, axis=1)
 
     y = pts["target"].to_numpy(dtype=float)
+    pts[QCOLS] = q
     pts = pts.assign(crps=crps_from_quantiles(y, q), sq_err=(y - q[:, QCOLS.index(MEDIAN)]) ** 2)
+    return pts, int(crossing.sum())
 
+
+def evaluate(
+    predictions: pd.DataFrame,
+    series: pd.DataFrame,
+    forecasts: pd.DataFrame,
+    split: str,
+) -> Result:
+    """Score predictions on one split. Every scored forecast must be complete."""
+    pts, n_crossing = score_points(predictions, series, forecasts, split)
     sites = (
         pts.groupby(["asset_type", "site"])
         .agg(
@@ -127,7 +142,7 @@ def evaluate(
     return Result(
         sites=sites,
         technologies=technologies,
-        n_crossing_rows=int(crossing.sum()),
+        n_crossing_rows=n_crossing,
     )
 
 

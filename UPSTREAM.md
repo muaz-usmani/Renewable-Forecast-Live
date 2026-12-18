@@ -30,13 +30,29 @@ Made while copying, so the code runs on its own here:
   per site from the metadata as before. `rfl.build` writes the source rows in `rfb`'s format and
   then calls `build_series` and `build_forecasts` unchanged otherwise.
 
+Made for the backtest (phase 2):
+
+- **Scored points.** `evaluate.score_points` returns every scored point with its CRPS; `evaluate`
+  aggregates them as before. `rfl.backtest.stats` builds the significance tests and the
+  calibration check on these points.
+- **Fine-tuning seeds.** `finetune.run` takes `--seed` (LoRA initialisation and example order;
+  before, the LoRA layers were initialised from an unseeded random state). The default seed keeps
+  the file names; another seed adds `_seed<n>`. The arguments moved to `finetune/cli.py`, which
+  needs no torch, so runs can be queued from a machine without it; `--device` defaults to CUDA
+  when available, decided at run time.
+- **ClearML jobs.** `remote.launch --job lgbm` (with `remote/lgbm_task.py`) trains LightGBM on an
+  agent, installing only the base packages. `lgbm.main` is split into `build_parser` and `write`
+  for it. `launch.main` and `upload_data.main` return the task and dataset id.
+- **Report.** `report.py` writes `docs/results.md`: grid areas by name (the site aliases are
+  gone), the weather note for forecasts as issued, seeds combined, a 95 % bootstrap interval, a
+  Diebold-Mariano test against the best model, calibration tables, the live-model choice, and the
+  test year cut at 30 November until 31 December is published.
+
 ## Still to adapt (later phases)
 
 - Docstrings cite `protocol.md` sections from `rfb`; that document is not copied yet. It comes back
   as `docs/protocol.md`, adapted to this project (README 7).
-- `report.py`: site aliases off (the grid areas are public), the note that the weather inputs are
-  short-range forecasts replaced (here they are forecasts as issued), live scores as a third section
-  (README 4.2).
+- `report.py`: live scores as a third section (README 4.2), once live scores exist.
 - `dataset.load_source`, `check_source`, `build` and `main` still read `rfb`'s source files; this
   project builds with `rfl.build` instead and does not use them.
 

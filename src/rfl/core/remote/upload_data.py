@@ -25,7 +25,8 @@ def sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def main(argv: list[str] | None = None) -> None:
+def main(argv: list[str] | None = None) -> str:
+    """Upload; returns the dataset id."""
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--data", type=Path, default=Path("data/benchmark"))
     p.add_argument("--project", default=PROJECT)
@@ -36,7 +37,7 @@ def main(argv: list[str] | None = None) -> None:
     paths = [args.data / f for f in FILES]
     missing = [str(path) for path in paths if not path.exists()]
     if missing:
-        raise SystemExit(f"Missing {', '.join(missing)}: build it with python -m rfl.core.dataset")
+        raise SystemExit(f"Missing {', '.join(missing)}: build it with python -m rfl.rebuild")
 
     from clearml import Dataset
 
@@ -53,6 +54,7 @@ def main(argv: list[str] | None = None) -> None:
     ds.finalize()
     print(f"Uploaded {', '.join(FILES)}")
     print(f"Dataset id: {ds.id}")
+    return str(ds.id)
 
 
 if __name__ == "__main__":
