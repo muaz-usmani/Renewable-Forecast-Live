@@ -185,6 +185,9 @@ def render(forecasts: pd.DataFrame, records: list[dict[str, Any]], scores: pd.Da
     """The whole page. steps: (name, passed, detail) for the run log."""
     step_rows = "".join(f"<li class='{'ok' if ok else 'fail'}'><b>{_esc(n)}</b>: {_esc(d)}</li>" for n, ok, d in steps)
     summ = live_score.summary(scores) if not scores.empty else pd.DataFrame()
+    if not summ.empty and "mode" in summ.columns:  # live first, then backfill
+        order = summ["mode"].map({"live": 0}).fillna(1)
+        summ = summ.assign(_o=order).sort_values(["_o", "technology", "crps"]).drop(columns="_o")
     pct = ("crps", "mae", "bias")
     if not summ.empty:
         summ = summ.assign(inside_80=(summ["inside_80"] * 100).round(0).astype("Int64").astype(str) + " %")
@@ -198,9 +201,11 @@ def render(forecasts: pd.DataFrame, records: list[dict[str, Any]], scores: pd.Da
         fell_back = any(s["fallback_level"] for s in rec["sites"])
         status = "fail" if errs or any(s["live_model"] is None for s in rec["sites"]) else ("warn" if warns or fell_back else "ok")
         detail = "; ".join(f"{c['source']} {c['check']} {c['key']}" for c in errs + warns) or "–"
-        day_rows.append(f"<tr><td class='{status}'>{_esc(rec['issue_day'])}</td><td>{_esc(rec['delivery_day'])}</td><td>{_esc(', '.join(issued))}</td>"
+        made = "backfill (made later)" if rec.get("mode") == "backfill" else ("replay" if rec.get("mode") == "replay" else "live")
+        day_rows.append(f"<tr><td class='{status}'>{_esc(rec['issue_day'])}</td><td>{_esc(made)}</td><td>{_esc(rec['delivery_day'])}</td>"
+                        f"<td>{_esc(', '.join(issued))}</td>"
                         f"<td>{_esc(rec['inputs'].get('latest_generation_used_utc', ''))}</td><td>{_esc(detail)}</td></tr>")
-    days_table = ("<table><thead><tr><th>issued (09:00)</th><th>for</th><th>issued model</th><th>newest generation used (UTC)</th>"
+    days_table = ("<table><thead><tr><th>issued (09:00)</th><th>made</th><th>for</th><th>issued model</th><th>newest generation used (UTC)</th>"
                   f"<th>check problems</th></tr></thead><tbody>{''.join(day_rows)}</tbody></table>")
     none = "<p class='muted'>nothing scored yet</p>"
     pct_named = tuple(NAMES.get(c, c) for c in pct)

@@ -67,8 +67,11 @@ def summary(scores: pd.DataFrame) -> pd.DataFrame:
     s = scores.copy()
     s["technology"] = s["site"].str.split("_", n=1).str[1]
     scored = s[s["status"] == "scored"]
-    out = scored.groupby(["technology", "model"]).agg(days=("issue_day", "nunique"), crps=("crps", "mean"), mae=("mae", "mean"),
+    keys = ["mode", "technology", "model"] if "mode" in s.columns else ["technology", "model"]  # live and backfill apart
+    out = scored.groupby(keys).agg(days=("issue_day", "nunique"), crps=("crps", "mean"), mae=("mae", "mean"),
                                                       bias=("bias", "mean"), inside_80=("inside_80", "mean")).reset_index()
-    failures = s[s["status"] == "no forecast"].groupby("technology").size()
-    out["site_days_without_forecast"] = out["technology"].map(failures).fillna(0).astype(int)
+    fkeys = keys[:-1]
+    failures = s[s["status"] == "no forecast"].groupby(fkeys).size()
+    idx = pd.MultiIndex.from_frame(out[fkeys]) if len(fkeys) > 1 else out[fkeys[0]]
+    out["site_days_without_forecast"] = pd.Series(failures.reindex(idx).to_numpy(), index=out.index).fillna(0).astype(int)
     return out

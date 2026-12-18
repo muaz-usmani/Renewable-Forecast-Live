@@ -7,6 +7,11 @@ on:
     - cron: "15 8 * * *"   # 09:15 in winter, 10:15 in summer (Berlin): after the 09:00 cut-off
     - cron: "45 10 * * *"  # a second try; it does nothing if the day is already stored
   workflow_dispatch:
+    inputs:
+      backfill:
+        description: "Also issue this many past days that have no forecast, as backfill (not live)"
+        required: false
+        default: "0"
 
 permissions:
   contents: write  # push to the live-data branch
@@ -50,7 +55,7 @@ jobs:
       - name: Download, forecast, score
         id: daily
         continue-on-error: true  # publish what was done, then fail below
-        run: python -m rfl.live.daily --store live --device cpu
+        run: python -m rfl.live.daily --store live --device cpu --backfill "${{ github.event.inputs.backfill || '0' }}"
 
       - name: Publish to live-data
         working-directory: live

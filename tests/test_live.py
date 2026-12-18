@@ -364,3 +364,47 @@ def test_daily_fails_when_no_forecast_is_stored(tmp_path, monkeypatch):
     assert daily.main(["--store", str(tmp_path / "live"), "--day", DAY.isoformat(), "--offline"]) == 1
     steps = json.loads((tmp_path / "live" / "runs.jsonl").read_text())["steps"]
     assert {s["name"]: s["ok"] for s in steps} == {"download": True, "inputs": False, "forecast": False, "score": False, "report": True}
+
+
+def test_daily_backfill_weather_and_actuals_are_kept_apart(tiny_lgbm, tmp_path, monkeypatch):
+    from rfl.live import daily
+
+    store = tmp_path / "live"
+    for m in tiny_lgbm.values():
+        models.save(m, store / "models")
+    monkeypatch.setattr(daily, "load_capacity", lambda store, day: (capacity(), "test", 0))
+    monkeypatch.setattr(daily.live_forecast, "load_inputs", lambda cap, export: inputs())
+    r = daily.run(store, DAY, offline=True, backfill=2)
+    assert [n for n, ok, _ in r.steps if not ok] == []
+    assert fc.stored(store) == [DAY]  # forecasts/ holds the live day only
+    assert fc.stored(store / "backfill") == [date(2024, 3, 31), date(2024, 4, 1)]
+    _, recs = fc.load_stored(store / "backfill")
+    assert {x["mode"] for x in recs} == {"backfill"} and "not a live forecast" in recs[0]["note"]
+    assert sorted(p.stem for p in (store / "weather").glob("*.parquet")) == ["2024-03-31", "2024-04-01", "2024-04-02"]
+    w = pd.read_parquet(store / "weather" / "2024-04-02.parquet")
+    assert set(w["area"]) == {"50Hertz", "Amprion", "TenneT", "TransnetBW"} and "points_filled" in w and (w["issue_day"] == "2024-04-02").all()
+    assert w["time_utc"].min() >= pd.Timestamp("2024-03-25 23:00", tz="UTC")  # D-7 from midnight Berlin
+    act = pd.read_parquet(store / "actuals" / "2024-04-01.parquet")
+    assert len(act) == 8 * 96 and act["share"].between(0, 1.5).all() and {"mw", "capacity_mw", "downloaded_utc"} <= set(act)
+    s = pd.read_parquet(store / "scores.parquet")
+    assert set(s["mode"]) == {"live", "backfill"} and set(s.loc[s["mode"] == "backfill", "issue_day"]) == {"2024-03-31", "2024-04-01"}
+    assert set(score.summary(s)["mode"]) == {"live", "backfill"}
+    page = (store / "index.html").read_text()
+    assert page.count("backfill (made later)") == 2
+    again = daily.run(store, DAY, offline=True, backfill=2)
+    steps = dict((n, d) for n, _, d in again.steps)
+    assert "0 past days issued" in steps["backfill"] and "0 actuals files written" in steps["inputs"]  # nothing changed
+
+
+def test_daily_saves_missing_weather_of_a_stored_day(tiny_lgbm, tmp_path, monkeypatch):
+    from rfl.live import daily
+
+    store = tmp_path / "live"
+    for m in tiny_lgbm.values():
+        models.save(m, store / "models")
+    monkeypatch.setattr(daily, "load_capacity", lambda store, day: (capacity(), "test", 0))
+    monkeypatch.setattr(daily.live_forecast, "load_inputs", lambda cap, export: inputs())
+    daily.run(store, DAY, offline=True)
+    (store / "weather" / f"{DAY}.parquet").unlink()
+    r = daily.run(store, DAY, offline=True)
+    assert "its weather saved" in dict((n, d) for n, _, d in r.steps)["forecast"] and (store / "weather" / f"{DAY}.parquet").exists()

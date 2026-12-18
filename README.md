@@ -257,7 +257,7 @@ weather variables).
 | `live/forecast.py` | One daily run: inputs as known at the 09:00 cut-off, checks, every model with its fallback level, stored per issue day (156 steps × 9 quantiles, capacity, record of inputs, checks, models and code commit); a stored live forecast is never replaced |
 | `live/models.py` | The models of the daily run. So far: LightGBM trained as the live model (rounds from 2024→2025, refit on 2024–2025), saved with a version; persistence |
 | `live/score.py` | Score the forecasts whose day has been published (CRPS, MAE and bias of the median, share inside the 10–90 % band); a site-day without a forecast is a failure |
-| `live/daily.py` | The daily job (phase 3): download the recent window, forecast today, score the last 16 days, write `index.html`, into a checkout of the `live-data` branch |
+| `live/daily.py` | The daily job (phase 3): download the recent window, forecast today (and past days as backfill on request), save the weather used and the actuals, score the last 16 days, write `index.html`, into a checkout of the `live-data` branch |
 | `live/replay.py`, `live/report.py` | Proxy live test: the daily run replayed for past days, scored, and an HTML report (`data/replay/report.html`) |
 | `backtest/jobs.py` | Phase 2 in one place: uploads `data/benchmark` to ClearML, queues the zero-shot and LightGBM runs (and the one-off transfer test), fetches their results; persistence runs locally |
 | `backtest/transfer.py` | One-off transfer test (run 2026-12-18, not part of the plan): the LoRA weights fine-tuned in the earlier private benchmark, loaded as they are and scored on this data |
@@ -369,9 +369,19 @@ python -m rfl.core.report                                             # docs/res
 - **Scoring:** the same job scores every forecast whose delivery day is published (D+2), on the same
   scored points as the backtest; the last 16 issue days are scored again on every run, since SMARD
   revises recent days.
-- **Store:** the `live-data` branch (6.3): the capacity series, the LightGBM models, every stored
-  forecast, the scores, `index.html` (the last 14 days and the run log) and `runs.jsonl`. Raw
-  downloads are kept as a workflow artifact for 30 days. The capacity series is not refreshed by the
+- **Store:** the `live-data` branch (6.3), each kind of data in its own folder:
+  - `forecasts/<D>`: every day issued live, never changed;
+  - `backfill/forecasts/<D>`: past days issued later on request (`Run workflow` with "backfill
+    days", or `--backfill N`), the same code and models with the inputs as known at each cut-off.
+    Their records say `"mode": "backfill"`, the page labels them "backfill (made later)", and they
+    are scored apart from live days: they are not live forecasts;
+  - `weather/<D>.parquet`: the hourly area weather the forecast of D used (D-7 to D+1), as issued;
+  - `actuals/<day>.parquet`: SMARD generation per area and technology (MW, share of capacity,
+    download time), rewritten while SMARD revises it;
+  - `scores.parquet` (with a live/backfill column), `index.html` (the last 14 days and the run log),
+    `runs.jsonl`, the capacity series and the LightGBM models.
+
+  Raw downloads are kept as a workflow artifact for 30 days. The capacity series is not refreshed by the
   job (the export is 3.3 GB): it is held at its last value, with a failed step once it is more than
   45 days old; refresh it with `rfl.rebuild` here and copy `capacity_daily.parquet` to the branch.
 - **Set up 2026-12-18.** Tested from an empty folder like a runner: downloads in 78 s (40 SMARD
