@@ -1,4 +1,4 @@
-"""One command: download what is new, then rebuild data/benchmark from it (README phase 1).
+"""One command: download what is new, then rebuild data/benchmark from it (docs/plan.md phase 1).
 
 Steps, in order; the first that fails stops the run:
 
@@ -41,7 +41,7 @@ log = logging.getLogger(__name__)
 
 SMARD_START = datetime(2023, 12, 1, tzinfo=UTC)  # a month before the first weather, for context
 WEATHER_START = date(2024, 1, 1)
-MASTR_MAX_AGE_DAYS = 7  # a week-old export undercounts capacity by about 0.3 % more (README 3.2)
+MASTR_MAX_AGE_DAYS = 7  # a week-old export undercounts capacity by about 0.3 % more (docs/plan.md 3.2)
 
 
 class RebuildError(RuntimeError):

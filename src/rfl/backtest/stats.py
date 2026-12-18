@@ -1,4 +1,4 @@
-"""Added rigour for the backtest (README 5, phase 2): is one model really better, and are its
+"""Added rigour for the backtest (docs/plan.md 5, phase 2): is one model really better, and are its
 quantiles honest?
 
 All three work on the scored points of rfl.core.evaluate.score_points, so they score exactly what

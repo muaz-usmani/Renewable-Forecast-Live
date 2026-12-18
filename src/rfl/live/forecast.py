@@ -1,4 +1,4 @@
-"""One daily forecast: issued at 09:00 Europe/Berlin on day D for day D+1 (README phase 3, 6.1, 6.2).
+"""One daily forecast: issued at 09:00 Europe/Berlin on day D for day D+1 (docs/plan.md phase 3, 6.1, 6.2).
 
 1. Inputs as known at the cut-off, per site, for days D-7 .. D+1 (the same pieces as rfl.build):
    generation only for intervals published by 09:00 (an interval counts as published
@@ -19,7 +19,7 @@
 
 In replay (rfl.live.replay) the same code runs for past days. Its inputs were downloaded later,
 so generation is cut at the cut-off by time; weather `_previous_day2` values were already final
-at the cut-off (README 3.3), so downloading them later changes nothing.
+at the cut-off (docs/plan.md 3.3), so downloading them later changes nothing.
 
 Usage:
     python -m rfl.live.forecast                  # today, from stored data, to data/live/

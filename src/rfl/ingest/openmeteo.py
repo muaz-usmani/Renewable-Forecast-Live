@@ -1,4 +1,4 @@
-"""Open-Meteo client: weather forecasts as issued, from DWD ICON-EU (README 3.3).
+"""Open-Meteo client: weather forecasts as issued, from DWD ICON-EU (docs/plan.md 3.3).
 
 Every value is a `_previous_day2` variable of the Previous Runs API: the forecast made
 48 hours before its valid time. That is before the 09:00 Europe/Berlin cut-off for every

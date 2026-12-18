@@ -1,4 +1,4 @@
-"""Installed solar and wind capacity per control area from the Marktstammdatenregister (README 3.2).
+"""Installed solar and wind capacity per control area from the Marktstammdatenregister (docs/plan.md 3.2).
 
 The Marktstammdatenregister (MaStR) is Germany's official register of generating units. Its
 daily bulk export (Gesamtdatenexport, about 3.3 GB of zipped UTF-16 XML) lists every unit with

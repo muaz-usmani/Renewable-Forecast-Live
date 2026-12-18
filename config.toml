@@ -1,6 +1,6 @@
 # Project settings, read by rfl.config. Set RFL_CONFIG to use another file (the tests do).
 
-# Delivery year of each split (README 3.5). The validation run trains on `train` and makes
+# Delivery year of each split (docs/plan.md 3.5). The validation run trains on `train` and makes
 # every choice on `val`; the refit trains on `train` and `val` and is scored on `test`.
 # The years must be consecutive. Model descriptions and report titles follow these values.
 [splits]
@@ -8,10 +8,10 @@ train = 2024
 val = 2025
 test = 2026
 
-# The daily run (README 6.4). Per technology (pv, wind) the model that is issued; the others
+# The daily run (docs/plan.md 6.4). Per technology (pv, wind) the model that is issued; the others
 # (key "baselines") run next to it every day and are the fallbacks, in this order. lightgbm,
 # persistence and chronos2 (zero-shot) are built in; other configurations get a [models.<name>]
-# section. Decided 2026-12-18, on the 2026 test year (README phase 5): the fine-tuned Chronos-2
+# section. Decided 2026-12-18, on the 2026 test year (docs/plan.md phase 5): the fine-tuned Chronos-2
 # beats LightGBM for solar (CRPS 1.92 against 2.06 %) but not for wind (3.94 against 3.47 %), so
 # it is live for solar and LightGBM for wind. Every model runs for both technologies.
 # The adapters are the phase 5 refit, published on the Hugging Face Hub and pinned to one upload

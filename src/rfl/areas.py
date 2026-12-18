@@ -1,4 +1,4 @@
-"""The four German transmission-grid areas and the weather points in each (README 3.3, v1).
+"""The four German transmission-grid areas and the weather points in each (docs/plan.md 3.3, v1).
 
 Each area is described by points spread over it; the area's weather is their mean.
 They are towns, chosen for spread, not for where solar and wind capacity is: v2 weights

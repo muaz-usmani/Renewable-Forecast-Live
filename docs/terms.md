@@ -40,7 +40,7 @@ None of the models is gated. No licence restricts publishing forecasts.
 
   Written confirmation can be requested from smard@bnetza.de if needed.
 - **Accuracy.** The Bundesnetzagentur accepts no liability for correctness or completeness. The
-  pages say nothing about revisions; the project tracks them itself (README 3.1).
+  pages say nothing about revisions; the project tracks them itself (docs/plan.md 3.1).
 - **Source.** SMARD receives the data from ENTSO-E. No exclusion of third-party data from the
   licence is stated.
 
@@ -62,7 +62,7 @@ Checked 2026-12-16.
   file of about 3.3 GB; the client downloads it once, resumes a broken download with a range
   request instead of starting again, and never runs downloads in parallel.
 - **Availability.** On 2026-12-16 the download host reset every HTTPS request for a while, then
-  served normally. The live job needs a fallback: keep using the last series (README 3.2).
+  served normally. The live job needs a fallback: keep using the last series (docs/plan.md 3.2).
 
 ## Open-Meteo
 
@@ -94,11 +94,11 @@ Checked 2026-12-16.
     daily limit it stops, and the next run carries on.
 
   GitHub Actions runner IPs are shared with other users, so an occasional rate-limit error is
-  possible. The live pipeline's fallbacks (README phase 3) cover a missed weather download.
+  possible. The live pipeline's fallbacks (docs/plan.md phase 3) cover a missed weather download.
 - **No uptime guarantee** on the free API, and no warranty for the data. Open-Meteo may block
   applications that misuse the service without notice.
 - **Previous Runs API.** It is in the free tier. ICON-EU `_previous_day2` values start on 2024-01-20;
-  wind at 80 m and 120 m on 2024-02-17 (README 3.3).
+  wind at 80 m and 120 m on 2024-02-17 (docs/plan.md 3.3).
 
 ### What `_previous_dayN` means for the leakage rule
 
@@ -135,7 +135,7 @@ on commercial use and none on publishing outputs, so forecasts can be published 
   as "research, experimentation, and applied forecasting evaluation"; that is not a licence
   restriction.
 
-**Publishing LoRA adapters** (README 5.4) follows Apache-2.0 section 4. With each adapter, include:
+**Publishing LoRA adapters** (docs/plan.md 5.4) follows Apache-2.0 section 4. With each adapter, include:
 - a copy of the licence;
 - a note that the files were changed (fine-tuned) and from which base model;
 - the upstream copyright and attribution notices, and the NOTICE file for t0-gamma.

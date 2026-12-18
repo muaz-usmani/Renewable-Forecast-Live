@@ -1,4 +1,4 @@
-"""Phase 2, the backtest (README 5): run every model, score it, choose the first live model.
+"""Phase 2, the backtest (docs/plan.md 5): run every model, score it, choose the first live model.
 
     stats    daily losses, Diebold-Mariano test, block-bootstrap intervals, calibration
     jobs     queue the backtest's training and GPU runs on ClearML, and fetch their results

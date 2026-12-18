@@ -1,4 +1,4 @@
-"""Build data/benchmark from SMARD, Open-Meteo and the Marktstammdatenregister (README 3, 4.3).
+"""Build data/benchmark from SMARD, Open-Meteo and the Marktstammdatenregister (docs/plan.md 3, 4.3).
 
 Writes the three files of rfb's benchmark format, so rfb's models, evaluation and report read
 them unchanged (rfl.core.dataset.load_benchmark):
@@ -9,7 +9,7 @@ them unchanged (rfl.core.dataset.load_benchmark):
 - metadata.json:     settings, sites, weather columns, inputs, check warnings and counts
 
 A site is one area and technology, e.g. "TenneT_solar". The target is generation divided by
-the installed capacity of that day (README 3.2). Steps:
+the installed capacity of that day (docs/plan.md 3.2). Steps:
 
 1. Load generation (rfl.ingest.smard), weather per point (rfl.ingest.openmeteo, with the
    previous_day3 fill) and the daily capacity (rfl.ingest.capacity).
@@ -18,7 +18,7 @@ the installed capacity of that day (README 3.2). Steps:
    to the middle of each interval. Radiation and gusts describe the preceding hour, so each
    hourly value is placed half an hour before its time stamp; the others are instantaneous.
    Wind directions become sine and cosine.
-4. To Berlin wall clock, 96 steps every day (README 3.4): the repeated October hour is
+4. To Berlin wall clock, 96 steps every day (docs/plan.md 3.4): the repeated October hour is
    averaged, the missing March hour interpolated. Both days are never scored.
 5. rfl.core.dataset.build_series and build_forecasts, as in rfb.
 

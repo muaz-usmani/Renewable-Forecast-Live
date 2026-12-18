@@ -1,4 +1,4 @@
-"""Run phase 2's backtest: training and GPU work on ClearML, the rest here (README 5).
+"""Run phase 2's backtest: training and GPU work on ClearML, the rest here (docs/plan.md 5).
 
 Steps; each records what it did in data/backtest/jobs.json:
 
@@ -137,7 +137,7 @@ def cmd_lgbm(state: dict[str, Any], args: argparse.Namespace) -> None:
     queue(state, args, "lgbm")
 
 
-FINETUNE_MODEL = "chronos2"  # README phase 5: only Chronos-2 is fine-tuned
+FINETUNE_MODEL = "chronos2"  # docs/plan.md phase 5: only Chronos-2 is fine-tuned
 # Decided 2026-12-18: no search here. The earlier benchmark's Chronos-2 fine-tuning chose learning
 # rate 1e-4 for both technologies, best at step 1400 of 42770 solar examples and step 800 of 25662
 # wind examples, batch size 4: 0.1309 and 0.1247 epochs. Epochs, not steps, carry over (as its refit).

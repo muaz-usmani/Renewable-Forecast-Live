@@ -1,4 +1,4 @@
-"""Score stored forecasts once their delivery day is published (README phase 3, 6.1).
+"""Score stored forecasts once their delivery day is published (docs/plan.md phase 3, 6.1).
 
 For every issue day, site and model: the delivery day's 96 steps against SMARD's actual
 generation divided by the capacity stored with the forecast, on the same points as the backtest

@@ -176,7 +176,7 @@ def test_replay_days_end_on_the_last_complete_delivery_day():
     assert replay.replay_days(inp, 2, end=date(2024, 4, 3)) == [date(2024, 4, 2), date(2024, 4, 3)]
 
 
-# ---------------------------------------------------------------- model interface (README 6.4)
+# ---------------------------------------------------------------- model interface (docs/plan.md 6.4)
 
 
 class FakeChronos:

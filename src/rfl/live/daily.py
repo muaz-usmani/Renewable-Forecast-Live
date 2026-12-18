@@ -1,4 +1,4 @@
-"""The daily job: download, forecast, score and publish (README phase 3, 6.1).
+"""The daily job: download, forecast, score and publish (docs/plan.md phase 3, 6.1).
 
 Runs on GitHub Actions (.github/workflows/daily.yml) into a store: a checkout of the live-data
 branch, which keeps everything that must outlive a run:

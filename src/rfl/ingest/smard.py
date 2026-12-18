@@ -1,4 +1,4 @@
-"""SMARD client: realised solar and wind generation per German control area (README 3.1).
+"""SMARD client: realised solar and wind generation per German control area (docs/plan.md 3.1).
 
 SMARD (Bundesnetzagentur) serves each series as weekly JSON files of 15-min values,
 listed in an index file. Values are MWh per quarter hour; times are UTC milliseconds.

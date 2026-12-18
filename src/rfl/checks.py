@@ -1,4 +1,4 @@
-"""Checks on every input before a dataset is built or a forecast is issued (README 4.3).
+"""Checks on every input before a dataset is built or a forecast is issued (docs/plan.md 4.3).
 
 Each check returns Issues. An "error" stops the build (live: the run uses its fallback);
 a "warning" is reported and kept in the build's metadata. Thresholds were set from the data
@@ -36,7 +36,7 @@ from rfl.ingest import capacity, openmeteo, smard
 
 STEP = pd.Timedelta(minutes=15)
 HOUR = pd.Timedelta(hours=1)
-SERIES = smard.DEFAULT_SERIES  # solar and onshore wind; offshore comes later (README 3.1)
+SERIES = smard.DEFAULT_SERIES  # solar and onshore wind; offshore comes later (docs/plan.md 3.1)
 
 # generation
 MAX_CAPACITY_FACTOR = 1.0  # net output above net installed capacity is impossible (max seen: 0.88)
@@ -46,7 +46,7 @@ NIGHT_ELEVATION = -6.0  # degrees: sun below this at the area's centre ...
 NIGHT_MAX_FACTOR = 0.01  # ... and solar above 1 % of capacity (seen once, 1.3 %, Amprion)
 MAX_MISSING_SHARE = 0.01  # more missing steps than this in the range is an error (seen: 7 of 105,000)
 
-# weather: first hour of the ICON-EU _previous_day2 archive (README 3.3), and physical ranges
+# weather: first hour of the ICON-EU _previous_day2 archive (docs/plan.md 3.3), and physical ranges
 WEATHER_FROM = pd.Timestamp("2024-01-20 12:00", tz=UTC)
 WEATHER_FROM_BY_VARIABLE = {v: pd.Timestamp("2024-02-17 12:00", tz=UTC) for v in
                             ("wind_speed_80m", "wind_speed_120m", "wind_direction_80m", "wind_direction_120m")}

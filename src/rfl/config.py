@@ -54,7 +54,7 @@ class ModelSpec:
 
 @dataclass(frozen=True)
 class Live:
-    """Which model the daily run issues per technology, and which run next to it (README 6.4).
+    """Which model the daily run issues per technology, and which run next to it (docs/plan.md 6.4).
 
     The order is the fallback order: the live model first, then the baselines.
     """

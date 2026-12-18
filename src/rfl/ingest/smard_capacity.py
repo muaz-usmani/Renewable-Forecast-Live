@@ -1,4 +1,4 @@
-"""Installed capacity per German control area from SMARD, once a year: the cross-check (README 3.2).
+"""Installed capacity per German control area from SMARD, once a year: the cross-check (docs/plan.md 3.2).
 
 SMARD publishes the installed capacity (net nominal capacity, MW) of each technology and
 control area once a year, for 1 January 00:00 Europe/Berlin. The TSOs deliver it to the

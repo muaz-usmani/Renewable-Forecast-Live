@@ -1,4 +1,4 @@
-"""Installed capacity per control area and day, from the Marktstammdatenregister (README 3.2).
+"""Installed capacity per control area and day, from the Marktstammdatenregister (docs/plan.md 3.2).
 
 Rule (chosen 2026-12-16): a unit counts towards day d (Europe/Berlin) if it was commissioned
 on or before d, was not shut down for good on or before d, and was registered at least
@@ -92,7 +92,7 @@ def load(out_dir: Path = mastr.OUT_DIR, export: str | None = None) -> pd.DataFra
 
 
 def extend(table: pd.DataFrame, until: date) -> pd.DataFrame:
-    """The series held at its last value per technology and zone up to until (README 3.2: when no
+    """The series held at its last value per technology and zone up to until (docs/plan.md 3.2: when no
     newer export is at hand, keep using the last series)."""
     frames = [table]
     for (tech, zone), g in table.groupby(["technology", "zone"]):

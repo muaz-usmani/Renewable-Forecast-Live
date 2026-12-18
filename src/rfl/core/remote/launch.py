@@ -27,7 +27,7 @@ from rfl.core.remote import PROJECT, ROOT
 REMOTE_SCRIPTS = {"finetune": "src/rfl/core/remote/task.py", "zeroshot": "src/rfl/core/remote/zeroshot_task.py",
                   "lgbm": "src/rfl/core/remote/lgbm_task.py", "transfer": "src/rfl/core/remote/transfer_task.py",
                   "replay": "src/rfl/core/remote/replay_task.py"}
-MODELS = ["chronos2", "t0", "tirex2"]  # TTM-R3 needs its own environment (README)
+MODELS = ["chronos2", "t0", "tirex2"]  # TTM-R3 needs its own environment (docs/plan.md)
 # PyTorch >= 2.8 for tirex-2 (chronos-forecasting 3 needs >= 2.7). CUDA 12.6 builds still
 # run on V100 (Volta); the CUDA 12.8 builds of PyTorch >= 2.8 do not.
 DEFAULT_DOCKER = "pytorch/pytorch:2.8.0-cuda12.6-cudnn9-runtime"

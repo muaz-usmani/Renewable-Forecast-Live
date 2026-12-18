@@ -8,7 +8,7 @@
 | Source commit | `b2778f37741420b6e26714b89fbdfe85e5bc396a` |
 | Copied on | 2026-12-15 |
 | Copied | `rfb/` → `src/rfl/core/`; `tests/` → `tests/` |
-| Left out | `rfb/lstm.py` and `tests/test_lstm.py` (optional in v1, README 4.2) |
+| Left out | `rfb/lstm.py` and `tests/test_lstm.py` (optional in v1, docs/plan.md 4.2) |
 
 ## Local changes
 
@@ -26,7 +26,7 @@ Made while copying, so the code runs on its own here:
 - **Lint and types.** Imports sorted (ruff), `zip(..., strict=True)` in `lgbm.fit`, type annotations
   so mypy passes. No change in behaviour.
 - **Capacity per row.** `dataset.build_series` uses an `installed_capacity_kw` column of the source
-  rows when there is one (capacity that changes over time, README 3.2); without it, one constant
+  rows when there is one (capacity that changes over time, docs/plan.md 3.2); without it, one constant
   per site from the metadata as before. `rfl.build` writes the source rows in `rfb`'s format and
   then calls `build_series` and `build_forecasts` unchanged otherwise.
 
@@ -56,8 +56,8 @@ Made for the backtest (phase 2):
 ## Still to adapt (later phases)
 
 - Docstrings cite `protocol.md` sections from `rfb`; that document is not copied yet. It comes back
-  as `docs/protocol.md`, adapted to this project (README 7).
-- `report.py`: live scores as a third section (README 4.2), once live scores exist.
+  as `docs/protocol.md`, adapted to this project (docs/plan.md 7).
+- `report.py`: live scores as a third section (docs/plan.md 4.2), once live scores exist.
 - `dataset.load_source`, `check_source`, `build` and `main` still read `rfb`'s source files; this
   project builds with `rfl.build` instead and does not use them.
 

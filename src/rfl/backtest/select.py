@@ -1,4 +1,4 @@
-"""Choose the first live model per technology, on the validation year only (README 5, phase 2).
+"""Choose the first live model per technology, on the validation year only (docs/plan.md 5, phase 2).
 
 The model with the lowest validation CRPS goes live. The next best (SHADOW_RUNNERS_UP) and
 LightGBM run in shadow. The test year is never read here: choosing on it would make its scores

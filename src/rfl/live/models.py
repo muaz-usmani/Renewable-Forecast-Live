@@ -1,4 +1,4 @@
-"""The models of the daily run, behind one interface (README 6.4).
+"""The models of the daily run, behind one interface (docs/plan.md 6.4).
 
 Data in: a Window, one technology's sites for one issue day as rfb series rows (days D-7 .. D+1,
 target empty from the cut-off, weather, sun position, calendar, capacity). The pipeline builds it;

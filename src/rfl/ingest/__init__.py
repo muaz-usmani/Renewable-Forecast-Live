@@ -1,1 +1,1 @@
-"""Clients for the public data sources (README 3)."""
+"""Clients for the public data sources (docs/plan.md 3)."""

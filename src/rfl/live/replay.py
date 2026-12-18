@@ -7,7 +7,7 @@ data/replay/report.html.
 
 Days: by default the last --days issue days whose delivery day SMARD has complete. They fall in
 the 2026 test year: replay scores are for checking the pipeline, never for choosing a model
-(README 3.5). The models are those of config.toml [live]; LightGBM is trained as it will be
+(docs/plan.md 3.5). The models are those of config.toml [live]; LightGBM is trained as it will be
 (on 2024-2025) from data/benchmark the first time and then reused (rfl.live.models).
 
 Replay files go to data/replay/ and are replaced on every run; live files (data/live/) never are.

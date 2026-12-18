@@ -1,6 +1,6 @@
 name: Daily forecast
 
-# README phase 3 and 6.1: forecast tomorrow from inputs cut at 09:00 Europe/Berlin, score the
+# docs/plan.md phase 3 and 6.1: forecast tomorrow from inputs cut at 09:00 Europe/Berlin, score the
 # published days, and commit both to the live-data branch before the delivery day starts.
 on:
   schedule:
