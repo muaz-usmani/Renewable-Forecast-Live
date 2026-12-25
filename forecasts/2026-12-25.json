@@ -1,0 +1,165 @@
+{
+  "issue_day": "2026-12-25",
+  "delivery_day": "2026-12-26",
+  "mode": "live",
+  "cutoff_utc": "2026-12-25 08:00:00+00:00",
+  "created_utc": "2026-12-25T15:49:00+00:00",
+  "code_commit": "842a6fd",
+  "inputs": {
+    "generation_last_download_utc": "2026-12-25 15:48:21+00:00",
+    "capacity_export": "20261218",
+    "weather_point_hours_filled": 0,
+    "available": {
+      "generation": false,
+      "weather": true
+    },
+    "latest_generation_used_utc": "2026-12-25 07:15:00+00:00",
+    "publication_lag_minutes": 30.0
+  },
+  "checks": [
+    {
+      "source": "generation",
+      "check": "stale",
+      "key": "solar Amprion",
+      "severity": "error",
+      "count": 1,
+      "detail": "latest value 2026-12-24 22:45:00+00:00, 0 days 09:15:00 before 2026-12-25 08:00:00+00:00"
+    }
+  ],
+  "sites": [
+    {
+      "site": "50Hertz_solar",
+      "live_model": "lightgbm",
+      "fallback_level": 1,
+      "models": [
+        "lightgbm"
+      ]
+    },
+    {
+      "site": "50Hertz_wind_onshore",
+      "live_model": "lightgbm",
+      "fallback_level": 0,
+      "models": [
+        "lightgbm"
+      ]
+    },
+    {
+      "site": "Amprion_solar",
+      "live_model": "lightgbm",
+      "fallback_level": 1,
+      "models": [
+        "lightgbm"
+      ]
+    },
+    {
+      "site": "Amprion_wind_onshore",
+      "live_model": "lightgbm",
+      "fallback_level": 0,
+      "models": [
+        "lightgbm"
+      ]
+    },
+    {
+      "site": "TenneT_solar",
+      "live_model": "lightgbm",
+      "fallback_level": 1,
+      "models": [
+        "lightgbm"
+      ]
+    },
+    {
+      "site": "TenneT_wind_onshore",
+      "live_model": "lightgbm",
+      "fallback_level": 0,
+      "models": [
+        "lightgbm"
+      ]
+    },
+    {
+      "site": "TransnetBW_solar",
+      "live_model": "lightgbm",
+      "fallback_level": 1,
+      "models": [
+        "lightgbm"
+      ]
+    },
+    {
+      "site": "TransnetBW_wind_onshore",
+      "live_model": "lightgbm",
+      "fallback_level": 0,
+      "models": [
+        "lightgbm"
+      ]
+    }
+  ],
+  "models": {
+    "pv": [
+      {
+        "name": "chronos2_ft",
+        "version": "lora-b302374c8bf0",
+        "role": "live",
+        "checkpoint": "amazon/chronos-2",
+        "adapter": "hf://immuaz/rfl-chronos2-lora/solar.pt@5859bd7c46aa8f8987ac07efaea136d6076d5f7e",
+        "device": "cpu"
+      },
+      {
+        "name": "lightgbm",
+        "version": "1a14ba8ba742",
+        "role": "baseline",
+        "trained_on": "2024\u20132025"
+      },
+      {
+        "name": "chronos2",
+        "version": "zero-shot, chronos-forecasting 3.0.0",
+        "role": "baseline",
+        "checkpoint": "amazon/chronos-2",
+        "adapter": null,
+        "device": "cpu"
+      },
+      {
+        "name": "persistence",
+        "version": "1",
+        "role": "baseline"
+      }
+    ],
+    "wind": [
+      {
+        "name": "lightgbm",
+        "version": "773a75ca26ea",
+        "role": "live",
+        "trained_on": "2024\u20132025"
+      },
+      {
+        "name": "chronos2_ft",
+        "version": "lora-f55496168d0c",
+        "role": "baseline",
+        "checkpoint": "amazon/chronos-2",
+        "adapter": "hf://immuaz/rfl-chronos2-lora/wind_onshore.pt@5859bd7c46aa8f8987ac07efaea136d6076d5f7e",
+        "device": "cpu"
+      },
+      {
+        "name": "chronos2",
+        "version": "zero-shot, chronos-forecasting 3.0.0",
+        "role": "baseline",
+        "checkpoint": "amazon/chronos-2",
+        "adapter": null,
+        "device": "cpu"
+      },
+      {
+        "name": "persistence",
+        "version": "1",
+        "role": "baseline"
+      }
+    ]
+  },
+  "models_failed_to_load": [],
+  "model_errors": [],
+  "model_seconds": {
+    "pv": {
+      "lightgbm": 0.035
+    },
+    "wind": {
+      "lightgbm": 0.035
+    }
+  }
+}
